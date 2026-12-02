@@ -78,11 +78,21 @@ exactly what happened between build-1 and build-6.
   memory (reserve span with mmap PROT_NONE, copy segments to their
   memory offsets, mprotect text RX / rodata R / data+bss RW), verifies
   FNV from the mapped memory, then unmaps. Phone test passed 2026-12-02.
-- S5c (this code, v0.7.0): after mapping, apply same-module relocations
-  (MOD0 via the word at image offset 4 → .dynamic → RELA + JMPREL;
-  ABS64/GLOB_DAT/JUMP_SLOT with a locally defined symbol get
+- S5c (v0.7.0, PR #6, merged): after mapping, apply same-module
+  relocations (MOD0 via the word at image offset 4 → .dynamic → RELA +
+  JMPREL; ABS64/GLOB_DAT/JUMP_SLOT with a locally defined symbol get
   base + st_value + addend; undefined symbols are imports, counted and
   deferred to S5d cross-module linking). Verified on the owner's dump:
   these NSOs contain zero RELATIVE entries; sdk applies 19017 and
-  defers 10, main defers all 624 (its framework lives in sdk), rtld
-  defers 2. Host-tested on the PC before shipping; nothing executed yet.
+  defers 10, main defers all 624, rtld defers 2. Phone test passed
+  2026-12-02.
+- S5d (this code, v0.8.0): map all three modules at once and link the
+  deferred imports by name across modules (symbol counts: DT_HASH
+  nchain for main = 679, GNU-hash count for sdk = 23042, strtab-gap
+  fallback for rtld = 3). Result on the owner's dump: sdk links 10/10,
+  rtld 2/2, main 213/624. The 411 unresolved are almost all Nmpl
+  framework symbols defined in NO module's dynamic table; main's
+  DT_NEEDED names their origin — build-time .nrs import libraries
+  (C:/IP043SJ/tool/NMPL_Export/.../NmplDLL.nrs and lz4.nrs, plus
+  nnSdk.nss = sdk). Report them honestly; do not invent definitions.
+  Host-tested on the PC before shipping; nothing executed yet.
