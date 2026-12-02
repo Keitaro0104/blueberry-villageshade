@@ -154,9 +154,20 @@ exactly what happened between build-1 and build-6.
   8 bytes later at SVC #0x03 (sdk+0x175564), svcSetMemoryAttribute
   with the RELRO region (data segment start, size 0x3d000) and
   mask=value=0x10 (PermissionLocked).
-- S5i (this code, v0.13.0): SVC 0x03 SetMemoryAttribute answered as
-  a no-op success in the same handler branch style — Horizon-side
-  attribute bookkeeping with no host equivalent. Rule for future
-  SVCs: implement only what a phone log names, one SVC per rung,
-  and keep the answer honest (a real host action where one exists,
-  a declared no-op only where the state is purely the kernel's).
+- S5i (v0.13.0, PR #12, merged): SVC 0x03 SetMemoryAttribute
+  answered as a no-op success in the same handler branch style —
+  Horizon-side attribute bookkeeping with no host equivalent. Rule
+  for future SVCs: implement only what a phone log names, one SVC
+  per rung, and keep the answer honest (a real host action where
+  one exists, a declared no-op only where the state is purely the
+  kernel's). Phone test 2026-12-03: SVC 0x02 answered once, 0x03
+  twice, ProtectRelro finished, then SIGSEGV at PC=0x5b26d0 —
+  VM-verified to be sdk init_array entry 0, a raw offset DT_INIT
+  called as stored. The descriptor block itself was fully fixed;
+  the init_array contents are a second raw table.
+- S5j (this code, v0.14.0): fixup_init_array — the same guard rule
+  (0x1000 <= v < span -> add base) applied to every entry of each
+  module's DT_INIT_ARRAY before execution. Host census on this
+  dump: main 457, sdk 83, rtld 0 entries fixed (every entry was a
+  plausible raw offset). No preinit/fini array is parsed; nothing
+  calls them yet.
