@@ -4,7 +4,9 @@
  * reporting sizes plus an FNV-1a hash per segment; S5b also maps each
  * module into memory with final permissions and verifies the bytes from
  * the mapped memory; S5c applies the same-module relocations found via
- * MOD0/.dynamic. Nothing is executed yet. The same file compiles on a
+ * MOD0/.dynamic; S5d loads all three modules together and links each
+ * module's imports against the others' exported symbols. Nothing is
+ * executed yet. The same file compiles on a
  * PC with -DNSO_HOST_TEST for a test harness, so every step is verified
  * against the owner's real dump before it ever ships in the APK.
  */
@@ -574,6 +576,358 @@ static int nso_reloc_dir(const char *dir, char *out, size_t out_len) {
     return 0;
 }
 
+
+/*
+ * S5d: cross-module linking. All three modules are mapped at the same
+ * time; after the same-module relocations (S5c), every relocation entry
+ * that named an undefined symbol is looked up by name in the defined
+ * dynamic symbols of all loaded modules, and the slot is filled with
+ * definer_base + st_value + addend. Census on the owner's dump: main
+ * links 213 of its 624 imports into sdk/rtld and defers 411 - nearly all
+ * Nmpl framework symbols, which no module's dynamic table defines; main's
+ * DT_NEEDED records them as build-time .nrs import libraries
+ * (NmplDLL.nrs, lz4.nrs) from the developer's machine. sdk links 10/10
+ * and rtld 2/2. Unresolved entries are reported, never faked.
+ */
+struct link_mod {
+    const char *label;
+    unsigned char *base;
+    size_t span;
+    size_t aligned_span;
+    struct seg segs[3];
+    uint32_t bss_size;
+    uint64_t rela, relasz, jmprel, pltrelsz, symtab, strtab;
+    long nsyms;
+    int loaded;
+};
+
+static long count_dynsyms(unsigned char *base, uint64_t hash, uint64_t gnu_hash,
+                          uint64_t symtab, uint64_t strtab, size_t span) {
+    if (hash != 0 && hash + 8 <= span) {
+        return (long)rd32(base + hash + 4); /* SysV hash nchain */
+    }
+    if (gnu_hash != 0 && gnu_hash + 16 <= span) {
+        unsigned char *g = base + gnu_hash;
+        uint32_t nbuckets = rd32(g), symoff = rd32(g + 4), bloom = rd32(g + 8);
+        unsigned char *buckets = g + 16 + (size_t)bloom * 8;
+        unsigned char *chain = buckets + (size_t)nbuckets * 4;
+        uint32_t mx = 0;
+        for (uint32_t i = 0; i < nbuckets; i++) {
+            uint32_t b = rd32(buckets + i * 4);
+            if (b > mx) mx = b;
+        }
+        if (mx >= symoff) {
+            uint32_t idx = mx;
+            while ((rd32(chain + (size_t)(idx - symoff) * 4) & 1) == 0) {
+                idx++;
+            }
+            return (long)idx + 1;
+        }
+    }
+    if (strtab > symtab) {
+        return (long)((strtab - symtab) / 24);
+    }
+    return 0;
+}
+
+static int load_link_mod(const char *dir, struct link_mod *m, char *out,
+                         size_t out_cap) {
+    size_t used = strlen(out);
+    char *w = out + used;
+    size_t cap = out_cap - used;
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s", dir, m->label);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        snprintf(w, cap, "tautan: %s - tidak bisa dibuka\n", m->label);
+        return -1;
+    }
+    fseek(f, 0, SEEK_END);
+    long file_len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char *buf = (unsigned char *)malloc((size_t)file_len);
+    if (!buf || fread(buf, 1, (size_t)file_len, f) != (size_t)file_len) {
+        snprintf(w, cap, "tautan: %s - gagal dibaca\n", m->label);
+        free(buf);
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    if (file_len < 0x100 || memcmp(buf, "NSO0", 4) != 0) {
+        snprintf(w, cap, "tautan: %s - bukan NSO0\n", m->label);
+        free(buf);
+        return -1;
+    }
+    uint32_t flags = rd32(buf + 0x0C);
+    const char *names[3] = {"text", "rodata", "data"};
+    for (int i = 0; i < 3; i++) {
+        const unsigned char *hdr = buf + 0x10 + i * 0x10;
+        m->segs[i].name = names[i];
+        m->segs[i].file_off = rd32(hdr);
+        m->segs[i].mem_off = rd32(hdr + 4);
+        m->segs[i].decomp_size = rd32(hdr + 8);
+        m->segs[i].comp_size = rd32(buf + 0x60 + i * 4);
+        m->segs[i].compressed = (flags >> i) & 1;
+    }
+    m->bss_size = rd32(buf + 0x3C);
+    size_t bss_off = (size_t)m->segs[2].mem_off + m->segs[2].decomp_size;
+    size_t span = bss_off + m->bss_size;
+    for (int i = 0; i < 3; i++) {
+        size_t end = (size_t)m->segs[i].mem_off + m->segs[i].decomp_size;
+        if (end > span) span = end;
+    }
+    m->span = span;
+    m->aligned_span = align_up(span, 0x1000);
+    m->base = (unsigned char *)mmap(NULL, m->aligned_span, PROT_NONE,
+                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m->base == MAP_FAILED) {
+        snprintf(w, cap, "tautan: %s - mmap GAGAL\n", m->label);
+        free(buf);
+        return -1;
+    }
+    int copied = 1;
+    for (int i = 0; i < 3 && copied; i++) {
+        struct seg *s = &m->segs[i];
+        unsigned char *tmp =
+                (unsigned char *)malloc(s->decomp_size ? s->decomp_size : 1);
+        if (!tmp) {
+            copied = 0;
+            break;
+        }
+        long produced = -1;
+        if (s->compressed) {
+            if (s->file_off + s->comp_size <= (uint32_t)file_len) {
+                produced = lz4_decompress_block(buf + s->file_off,
+                                                s->comp_size, tmp,
+                                                s->decomp_size);
+            }
+        } else if (s->file_off + s->decomp_size <= (uint32_t)file_len) {
+            memcpy(tmp, buf + s->file_off, s->decomp_size);
+            produced = (long)s->decomp_size;
+        }
+        if (produced == (long)s->decomp_size) {
+            unsigned char *dst = m->base + s->mem_off;
+            if (mprotect(dst, align_up(s->decomp_size, 0x1000),
+                         PROT_READ | PROT_WRITE) == 0) {
+                memcpy(dst, tmp, s->decomp_size);
+            } else {
+                copied = 0;
+            }
+        } else {
+            copied = 0;
+        }
+        free(tmp);
+    }
+    free(buf);
+    if (!copied) {
+        snprintf(w, cap, "tautan: %s - segmen gagal disalin\n", m->label);
+        munmap(m->base, m->aligned_span);
+        return -1;
+    }
+    uint32_t mod0_off = rd32(m->base + 4);
+    if (mod0_off + 28 > span || memcmp(m->base + mod0_off, "MOD0", 4) != 0) {
+        snprintf(w, cap, "tautan: %s - MOD0 tidak ketemu\n", m->label);
+        munmap(m->base, m->aligned_span);
+        return -1;
+    }
+    unsigned char *mod0 = m->base + mod0_off;
+    size_t dyn_off = (size_t)mod0_off + rd32(mod0 + 4);
+    uint64_t hash = 0, gnu_hash = 0;
+    m->rela = m->relasz = m->jmprel = m->pltrelsz = m->symtab = m->strtab = 0;
+    for (size_t d = dyn_off; d + 16 <= span; d += 16) {
+        int64_t tag = (int64_t)rd64(m->base + d);
+        uint64_t val = rd64(m->base + d + 8);
+        if (tag == 0) break;
+        switch (tag) {
+            case 7: m->rela = val; break;
+            case 8: m->relasz = val; break;
+            case 23: m->jmprel = val; break;
+            case 2: m->pltrelsz = val; break;
+            case 6: m->symtab = val; break;
+            case 5: m->strtab = val; break;
+            case 4: hash = val; break;
+            case 0x6ffffef5: gnu_hash = val; break;
+            default: break;
+        }
+    }
+    m->nsyms = count_dynsyms(m->base, hash, gnu_hash, m->symtab, m->strtab,
+                              span);
+    m->loaded = 1;
+    return 0;
+}
+
+static const unsigned char *link_sym(struct link_mod *m, uint32_t idx) {
+    if (idx >= (uint32_t)m->nsyms) return NULL;
+    if (m->symtab + (uint64_t)idx * 24 + 24 > m->span) return NULL;
+    return m->base + m->symtab + (size_t)idx * 24;
+}
+
+static const char *link_sym_name(struct link_mod *m, const unsigned char *ent) {
+    uint32_t off = rd32(ent);
+    if (m->strtab + off >= m->span) return "";
+    return (const char *)(m->base + m->strtab + off);
+}
+
+/* Same-module relocations, the S5c pass, on an already-mapped module. */
+static long link_apply_local(struct link_mod *m) {
+    long applied = 0;
+    uint64_t tables[2][2] = {{m->rela, m->relasz}, {m->jmprel, m->pltrelsz}};
+    for (int t = 0; t < 2; t++) {
+        uint64_t tab = tables[t][0], tsz = tables[t][1];
+        if (tab == 0 || tsz == 0 || tab + tsz > m->span) continue;
+        for (uint64_t e = tab; e + 24 <= tab + tsz; e += 24) {
+            uint64_t off = rd64(m->base + e);
+            uint64_t info = rd64(m->base + e + 8);
+            int64_t add = (int64_t)rd64(m->base + e + 16);
+            uint32_t type = (uint32_t)info;
+            uint32_t sym = (uint32_t)(info >> 32);
+            if (type != 257 && type != 1025 && type != 1026) continue;
+            if (off + 8 > m->span || sym == 0) continue;
+            const unsigned char *ent = link_sym(m, sym);
+            if (ent == NULL) continue;
+            uint16_t shndx = (uint16_t)(ent[6] | (ent[7] << 8));
+            if (shndx == 0) continue;
+            wr64(m->base + off, (uint64_t)m->base + rd64(ent + 8) +
+                                        (uint64_t)add);
+            applied++;
+        }
+    }
+    return applied;
+}
+
+static void link_apply_cross(struct link_mod *m, struct link_mod *mods,
+                             long *linked_out, long *unresolved_out,
+                             char examples[][192], int *n_examples) {
+    long linked = 0, unresolved = 0;
+    uint64_t tables[2][2] = {{m->rela, m->relasz}, {m->jmprel, m->pltrelsz}};
+    for (int t = 0; t < 2; t++) {
+        uint64_t tab = tables[t][0], tsz = tables[t][1];
+        if (tab == 0 || tsz == 0 || tab + tsz > m->span) continue;
+        for (uint64_t e = tab; e + 24 <= tab + tsz; e += 24) {
+            uint64_t off = rd64(m->base + e);
+            uint64_t info = rd64(m->base + e + 8);
+            int64_t add = (int64_t)rd64(m->base + e + 16);
+            uint32_t type = (uint32_t)info;
+            uint32_t sym = (uint32_t)(info >> 32);
+            if (type != 257 && type != 1025 && type != 1026) continue;
+            if (off + 8 > m->span || sym == 0) continue;
+            const unsigned char *ent = link_sym(m, sym);
+            if (ent == NULL) continue;
+            uint16_t shndx = (uint16_t)(ent[6] | (ent[7] << 8));
+            if (shndx != 0) continue; /* already done in the local pass */
+            const char *name = link_sym_name(m, ent);
+            uint64_t value = 0;
+            int found = 0;
+            for (int j = 0; j < 3 && !found; j++) {
+                struct link_mod *d = &mods[j];
+                if (!d->loaded) continue;
+                for (long k = 0; k < d->nsyms; k++) {
+                    const unsigned char *de = link_sym(d, (uint32_t)k);
+                    if (de == NULL) continue;
+                    uint16_t dsh = (uint16_t)(de[6] | (de[7] << 8));
+                    if (dsh == 0) continue;
+                    if (strcmp(link_sym_name(d, de), name) == 0) {
+                        value = (uint64_t)d->base + rd64(de + 8) +
+                                (uint64_t)add;
+                        found = 1;
+                        break;
+                    }
+                }
+            }
+            if (found) {
+                wr64(m->base + off, value);
+                if (rd64(m->base + off) == value) {
+                    linked++;
+                }
+            } else {
+                unresolved++;
+                if (*n_examples < 3) {
+                    char clean[49];
+                    size_t k = 0;
+                    while (k < 48 && name[k] != '\0') {
+                        clean[k] = (name[k] >= 32 && name[k] < 127)
+                                           ? name[k]
+                                           : '?';
+                        k++;
+                    }
+                    clean[k] = '\0';
+                    snprintf(examples[*n_examples], 192,
+                             "  belum ketemu: %s\n", clean);
+                    (*n_examples)++;
+                }
+            }
+        }
+    }
+    *linked_out = linked;
+    *unresolved_out = unresolved;
+}
+
+static void link_set_perms(struct link_mod *m) {
+    const int perms[3] = {PROT_READ | PROT_EXEC, PROT_READ,
+                          PROT_READ | PROT_WRITE};
+    for (int i = 0; i < 2; i++) {
+        mprotect(m->base + m->segs[i].mem_off,
+                 align_up(m->segs[i].decomp_size, 0x1000), perms[i]);
+    }
+    mprotect(m->base + m->segs[2].mem_off,
+             m->aligned_span - m->segs[2].mem_off, perms[2]);
+}
+
+/* Loads main, sdk and rtld together, relocates and links them. */
+static int nso_link_dir(const char *dir, char *out, size_t out_len) {
+    out[0] = 0;
+    struct link_mod mods[3];
+    const char *labels[3] = {"main", "sdk", "rtld"};
+    memset(mods, 0, sizeof(mods));
+    for (int i = 0; i < 3; i++) {
+        mods[i].label = labels[i];
+        if (load_link_mod(dir, &mods[i], out, out_len) != 0) {
+            for (int j = 0; j < 3; j++) {
+                if (mods[j].loaded) munmap(mods[j].base, mods[j].aligned_span);
+            }
+            return -1;
+        }
+    }
+    long total_syms = 0;
+    for (int i = 0; i < 3; i++) {
+        total_syms += mods[i].nsyms;
+    }
+    size_t used = strlen(out);
+    char *w = out + used;
+    size_t cap = out_len - used;
+    int n = snprintf(w, cap,
+                     "tautan: 3 modul dimuat bersamaan, %ld simbol dinamis "
+                     "total\n",
+                     total_syms);
+    w += n;
+    cap -= (size_t)n;
+    for (int i = 0; i < 3; i++) {
+        struct link_mod *m = &mods[i];
+        long local = link_apply_local(m);
+        long linked = 0, unresolved = 0;
+        char examples[3][192];
+        int n_examples = 0;
+        link_apply_cross(m, mods, &linked, &unresolved, examples,
+                         &n_examples);
+        n = snprintf(w, cap,
+                     "tautan: %s @ %p - lokal %ld, impor tertaut %ld, "
+                     "belum ketemu %ld\n",
+                     m->label, (void *)m->base, local, linked, unresolved);
+        w += n;
+        cap -= (size_t)n;
+        for (int k = 0; k < n_examples; k++) {
+            n = snprintf(w, cap, "%s", examples[k]);
+            w += n;
+            cap -= (size_t)n;
+        }
+        link_set_perms(m);
+    }
+    for (int i = 0; i < 3; i++) {
+        munmap(mods[i].base, mods[i].aligned_span);
+    }
+    return 0;
+}
+
 #ifdef NSO_HOST_TEST
 int main(int argc, char **argv) {
     if (argc < 2) {
@@ -586,6 +940,8 @@ int main(int argc, char **argv) {
     nso_map_dir(argv[1], report, sizeof(report));
     fputs(report, stdout);
     nso_reloc_dir(argv[1], report, sizeof(report));
+    fputs(report, stdout);
+    nso_link_dir(argv[1], report, sizeof(report));
     fputs(report, stdout);
     return 0;
 }
@@ -621,6 +977,17 @@ Java_io_github_keitaro0104_village_GameActivity_nativeRelocateNso(
     const char *path = (*env)->GetStringUTFChars(env, dir, NULL);
     static char report[8192];
     nso_reloc_dir(path, report, sizeof(report));
+    (*env)->ReleaseStringUTFChars(env, dir, path);
+    return (*env)->NewStringUTF(env, report);
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_keitaro0104_village_GameActivity_nativeLinkNso(
+        JNIEnv *env, jclass clazz, jstring dir) {
+    (void)clazz;
+    const char *path = (*env)->GetStringUTFChars(env, dir, NULL);
+    static char report[8192];
+    nso_link_dir(path, report, sizeof(report));
     (*env)->ReleaseStringUTFChars(env, dir, path);
     return (*env)->NewStringUTF(env, report);
 }
