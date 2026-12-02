@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S5c — relocating the modules
+## Status: S5d — linking the modules together
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -59,16 +59,22 @@ and will verify its exact build ID before anything runs.
   data+bss RW), verify the bytes from the mapped memory itself, then
   release the mapping. Nothing is executed yet. Phone test passed
   2026-12-02, PR #5 merged.
-- **S5c** — this code: after mapping, the native layer applies the
-  relocations whose symbols are defined inside the same module
-  (MOD0 → .dynamic → RELA/JMPREL tables; slot = base + st_value +
-  addend for ABS64/GLOB_DAT/JUMP_SLOT) and verifies every patched slot.
-  Imports from other modules are counted and deferred: on this dump sdk
-  is nearly self-contained (19017 applied, 10 deferred) while main
-  defers all 624 of its entries to sdk — cross-module symbol linking is
-  the next rung.
-- **S5d+** — cross-module linking, then the kernel/SVC subset, HLE
-  services, and NVN over Vulkan.
+- **S5c** — after mapping, the native layer applies the relocations
+  whose symbols are defined inside the same module (MOD0 → .dynamic →
+  RELA/JMPREL tables; slot = base + st_value + addend for
+  ABS64/GLOB_DAT/JUMP_SLOT) and verifies every patched slot. Phone test
+  passed 2026-12-02, PR #6 merged.
+- **S5d** — this code: all three modules are mapped at the same time
+  and every deferred import is resolved by name against the defined
+  dynamic symbols of all loaded modules (23724 symbols). Verified on
+  the owner's dump: sdk links its remaining 10 imports, rtld its 2,
+  and main links 213 of 624. The other 411 are almost all Nmpl
+  framework symbols that no module's dynamic table defines — main's
+  DT_NEEDED records them as build-time .nrs import libraries
+  (NmplDLL.nrs, lz4.nrs, with the developer's own C:/ paths) — they are
+  reported as unresolved, never faked.
+- **S5e+** — the first execution stage, then the kernel/SVC subset,
+  HLE services, and NVN over Vulkan.
 
 ## Build
 
