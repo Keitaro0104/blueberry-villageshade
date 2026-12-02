@@ -127,12 +127,26 @@ exactly what happened between build-1 and build-6.
   nn::ro::ProtectRelro — calling init_array entries from the loader
   (S5e/S5f) was structurally wrong; rtld calls DT_INIT only (Peanuts'
   loader.c agrees).
-- S5g (this code, v0.11.0): two changes. (1) fixup_descriptor: scan
-  from the end of .dynamic — skipping zeros, small values and the
-  GOT's already-absolute entries — to the descriptor block, then add
-  the load base to every plausible raw offset in it (0x1000 <= v <
-  span), leaving zero/small fields alone and stopping at the first
+- S5g (v0.11.0, PR #10, merged): two changes. (1) fixup_descriptor:
+  scan from the end of .dynamic — skipping zeros, small values and
+  the GOT's already-absolute entries — to the descriptor block, then
+  add the load base to every plausible raw offset in it (0x1000 <= v
+  < span), leaving zero/small fields alone and stopping at the first
   absolute value; host census on this dump: main 36, sdk 27, rtld 7
   slots fixed. (2) Execution calls DT_INIT only (sdk at +0x400, main
-  at +0x10), trapped as before with the register dump. Host build
-  only censuses — execution is ARM64-only.
+  at +0x10), trapped as before with the register dump. Phone test
+  2026-12-02 passed exactly as hoped: descriptor counts identical,
+  DT_INIT cleared ProtectRelro and stopped at the first real kernel
+  request — SVC #0x02 at sdk+0x17555c, svcSetMemoryPermission with
+  x0 page-aligned, x1=0x3d000, x2=1 (Read): ProtectRelro asking to
+  make the RELRO region read-only.
+- S5h (this code, v0.12.0): the trap handler becomes the start of
+  the mini-kernel. When a SIGTRAP's PC matches a patched SVC site
+  whose id is implemented, the handler emulates it in place, writes
+  the result to x0, advances the ucontext PC past the BRK and
+  returns, resuming the guest. First implemented SVC: 0x02
+  SetMemoryPermission -> host mprotect on the guest mapping
+  (perm bits 1/2/4 -> PROT_READ/WRITE/EXEC); a failed mprotect
+  falls through to the stop-and-report path. Per-id answered
+  counters print as "kernel mini" summary lines after the run.
+  Anything unimplemented still stops with the register dump.
