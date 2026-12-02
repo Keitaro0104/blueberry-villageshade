@@ -15,7 +15,7 @@ Design contract and roadmap: `README.md` and `docs/LAUNCHER-ANATOMY.md`.
 
 - **Bring your own game.** Never commit game files, keys, firmware, or
   anything extracted from them. The exefs build ID of the owner's dump
-  (main: `4c36bd67effc6f7a51f6fb85715c60b69c4cd0db0`) is a fact, not content.
+  (main: `4c36bd67effc6f7a51f6fb85715c60b69c4cd0db`) is a fact, not content.
 - **Small steps, one rung at a time** (S1, S2, ... in the README). Do not
   start the next rung without the owner's go-ahead. The owner reviews and
   merges pull requests himself.
@@ -45,8 +45,10 @@ exactly what happened between build-1 and build-6.
 ## State
 
 - S1 (launcher skeleton) shipped as v0.1.0 and passed its phone test.
-- S2 (this code, v0.2.0): `Config` writes the Game/Tampilan/RAM tab choices to
-  `config.txt` (`NX_*` keys); a hand-edited config wins via `launcher_last.txt`.
-  `DataFolder` prefers the storage-root `SOS Village` folder once All files
-  access is granted (the `Launcher` shows the first-run permission card).
-  No runtime, no importer yet.
+- S2 shipped as v0.2.0 (PR #1, merged): `Config` + `config.txt`, data folder
+  permission card.
+- S3 (this code, v0.3.0): the importer takes the exefs folder route —
+  `ImportActivity` copies main/sdk/rtld/main.npdm into the data folder and
+  `NsoInfo` verifies the NSO build ID (header offset 0x40) against
+  `4c36bd67effc6f7a51f6fb85715c60b69c4cd0db`; the Game tab and Play enforce
+  the same lock. No runtime yet; the .nsp/.xci importer is a later rung.

@@ -14,9 +14,11 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.graphics.Insets;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -120,6 +122,15 @@ public class Launcher extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
         setContentView(root);
+        // Targeting SDK 35 makes the window edge-to-edge on Android 15/16:
+        // without this, the top of the layout (title, Play/Import buttons)
+        // slides under the system bars on some phones and looks missing.
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+            v.setPadding(24 + bars.left, 16 + bars.top,
+                    24 + bars.right, 16 + bars.bottom);
+            return insets;
+        });
         showTab(0);
     }
 
@@ -185,6 +196,19 @@ public class Launcher extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(8, 12, 8, 12);
 
+        if (tab.equals("Game")) {
+            // The game status also lives inside the tab, with its own import
+            // button, so it can never be lost with the top button row.
+            TextView gameStatus = new TextView(this);
+            gameStatus.setTextSize(16);
+            gameStatus.setText(tabText("Game"));
+            body.addView(gameStatus);
+            Button importHere = new Button(this);
+            importHere.setText("Impor game");
+            importHere.setOnClickListener(v ->
+                    startActivity(new Intent(this, ImportActivity.class)));
+            body.addView(importHere);
+        }
         boolean hasOpts = false;
         for (Config.Opt o : Config.OPTS) {
             if (o.tab.equals(tab)) {
@@ -240,10 +264,21 @@ public class Launcher extends Activity {
     private String tabText(String tab) {
         File dir = DataFolder.dir(this);
         switch (tab) {
-            case "Game":
-                return "Status game: " + (hasGame()
-                        ? "exefs/main ditemukan."
-                        : "belum ada game. Pakai tombol Impor game.");
+            case "Game": {
+                File main = new File(DataFolder.dir(this), "exefs/main");
+                if (!main.isFile()) {
+                    return "Status game: belum ada game. Pakai tombol Impor game.";
+                }
+                String id = NsoInfo.buildId(main);
+                if (id == null) {
+                    return "Status game: exefs/main ada, tapi bukan file NSO yang valid.";
+                }
+                return NsoInfo.matchesExpected(id)
+                        ? "Status game: exefs/main ditemukan, build ID cocok (" + id + ")."
+                        : "Status game: exefs/main ditemukan, tapi build ID TIDAK cocok ("
+                                + id + "). Port ini hanya menerima build "
+                                + NsoInfo.EXPECTED_MAIN_BUILD_ID + ".";
+            }
             case "Kontrol":
                 return "Tab Kontrol: pemetaan gamepad. Editor tata letak tombol ada di "
                         + "tombol Editor kontrol di atas.";
@@ -278,6 +313,17 @@ public class Launcher extends Activity {
                     .setMessage("Folder data belum berisi exefs/main. Impor game dulu, "
                             + "atau salin folder exefs ke folder data:\n"
                             + DataFolder.dir(this).getAbsolutePath())
+                    .setPositiveButton("OK", null)
+                    .show();
+            return;
+        }
+        String id = NsoInfo.buildId(new File(DataFolder.dir(this), "exefs/main"));
+        if (!NsoInfo.matchesExpected(id)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Build tidak didukung")
+                    .setMessage("exefs/main ini build-nya " + id + ", sedangkan port ini "
+                            + "hanya menerima build " + NsoInfo.EXPECTED_MAIN_BUILD_ID
+                            + " (Village in the Shade, title 0100254027E50000).")
                     .setPositiveButton("OK", null)
                     .show();
             return;

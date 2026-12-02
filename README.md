@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S2 — config + data folder permission
+## Status: S3 — exefs import + build ID verification
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -22,6 +22,13 @@ and will verify its exact build ID before anything runs.
 - Launcher and runtime will only ever talk through small text files in the
   data folder `SOS Village` (`config.txt`, `nx.log`, `nx.log.prev`, ...).
   That contract is the design; there is no runtime yet.
+- S3: the importer takes the folder route — pick the dump's exefs folder (or
+  just its `main` file), the four exefs files are copied into the data folder,
+  and `NsoInfo` reads the NSO build ID from the header (offset 0x40). The port
+  accepts exactly one build, `4c36bd67effc6f7a51f6fb85715c60b69c4cd0db`,
+  like the reference apps accept exactly one build per game; the Game tab and
+  the Play button both enforce it. The .nsp/.xci route (NCA decryption with
+  the owner's own prod.keys) is a later rung, not S3.
 - S2: the Game, Tampilan and RAM tabs hold real choices (fps limit, on-screen
   gamepad, resolution scale, anti-aliasing, memory the game sees) written to
   `config.txt` as `NX_*` keys. A hand-edited `config.txt` wins: the launcher
@@ -33,8 +40,8 @@ and will verify its exact build ID before anything runs.
 ## Roadmap
 
 - **S2** — done (see above).
-- **S3** — importer frame: pick `.nsp`/`.xci` + `prod.keys`, verify the known
-  Village exefs build ID.
+- **S3** — done (see above): exefs folder import + build ID verification.
+  The `.nsp`/`.xci` + `prod.keys` importer is a separate later rung.
 - **S4** — Play + one-time Prepare step with a dummy runtime that draws a
   diagnostic screen and writes `nx.log`.
 - **S5+** — the real runtime: NSO loader, kernel/SVC subset, HLE services,
