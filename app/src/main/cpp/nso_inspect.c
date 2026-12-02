@@ -1271,6 +1271,34 @@ static long fixup_descriptor(struct link_mod *m) {
     return fixed;
 }
 
+/*
+ * S5j: the init_array contents are raw offsets too. The S5i phone
+ * test answered SVC 0x02/0x03, finished ProtectRelro, and then
+ * jumped to 0x5b26d0 — verified in the VM to be init_array entry 0
+ * of sdk, called by DT_INIT exactly as stored. On the console rtld
+ * base-fixes the array before DT_INIT walks it (the same reason
+ * these modules carry no R_AARCH64_RELATIVE entries: rtld owns
+ * these tables). Same guard as the descriptor pass: only plausible
+ * module offsets are fixed, anything else is left untouched.
+ */
+static long fixup_init_array(struct link_mod *m) {
+    if (m->init_array == 0 || m->init_arraysz == 0) {
+        return 0;
+    }
+    unsigned long base = (unsigned long)m->base;
+    long fixed = 0;
+    size_t n = (size_t)(m->init_arraysz / 8);
+    for (size_t i = 0; i < n; i++) {
+        unsigned char *slot = m->base + m->init_array + i * 8;
+        uint64_t v = rd64(slot);
+        if (v >= 0x1000 && v < m->span) {
+            wr64(slot, v + base);
+            fixed++;
+        }
+    }
+    return fixed;
+}
+
 /* Loads and links the three modules, patches SVC sites, runs the inits. */
 static int nso_exec_dir(const char *dir, char *out, size_t out_len) {
     out[0] = 0;
@@ -1310,6 +1338,10 @@ static int nso_exec_dir(const char *dir, char *out, size_t out_len) {
     for (int i = 0; i < 3; i++) {
         fixed_per[i] = fixup_descriptor(&mods[i]);
     }
+    long init_fixed_per[3];
+    for (int i = 0; i < 3; i++) {
+        init_fixed_per[i] = fixup_init_array(&mods[i]);
+    }
     size_t used = strlen(out);
     char *w = out + used;
     size_t cap = out_len - used;
@@ -1322,6 +1354,13 @@ static int nso_exec_dir(const char *dir, char *out, size_t out_len) {
         n = snprintf(w, cap,
                      "jalan: deskriptor %s: %ld petunjuk dibetulkan\n",
                      mods[i].label, fixed_per[i]);
+        w += n;
+        cap -= (size_t)n;
+    }
+    for (int i = 0; i < 3; i++) {
+        n = snprintf(w, cap,
+                     "jalan: init_array %s: %ld entri dibetulkan\n",
+                     mods[i].label, init_fixed_per[i]);
         w += n;
         cap -= (size_t)n;
     }
