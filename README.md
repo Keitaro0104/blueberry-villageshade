@@ -25,7 +25,7 @@ and will verify its exact build ID before anything runs.
 - S3: the importer takes the folder route — pick the dump's exefs folder (or
   just its `main` file), the four exefs files are copied into the data folder,
   and `NsoInfo` reads the NSO build ID from the header (offset 0x40). The port
-  accepts exactly one build, `4c36bd67effc6f7a51f6fb85715c60b69c4cd0db0`,
+  accepts exactly one build, `4c36bd67effc6f7a51f6fb85715c60b69c4cd0db`,
   like the reference apps accept exactly one build per game; the Game tab and
   the Play button both enforce it. The .nsp/.xci route (NCA decryption with
   the owner's own prod.keys) is a later rung, not S3.
