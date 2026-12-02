@@ -16,7 +16,7 @@ import java.io.InputStream;
 public final class NsoInfo {
 
     public static final String EXPECTED_MAIN_BUILD_ID =
-            "4c36bd67effc6f7a51f6fb85715c60b69c4cd0db0";
+            "4c36bd67effc6f7a51f6fb85715c60b69c4cd0db";
 
     private NsoInfo() {}
 
