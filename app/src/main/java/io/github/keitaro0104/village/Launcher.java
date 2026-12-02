@@ -1,16 +1,19 @@
 package io.github.keitaro0104.village;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -32,10 +35,10 @@ import java.util.Date;
 import java.util.Locale;
 
 /**
- * S1 skeleton of the launcher, modelled on RavenXior's FoMT/AWL launcher:
- * one screen, a row of tabs, a Play button, and everything the tabs set will
- * later be written to config.txt for the runtime to read (step S2).
- * Tab contents are honest placeholders that say what each tab will hold.
+ * The launcher, modelled on RavenXior's FoMT/AWL launcher: one screen, a row
+ * of tabs, a Play button. Since S2 the Game, Tampilan and RAM tabs hold real
+ * choices that are written to config.txt (see Config); the runtime will read
+ * that file at Play (S4+). A hand-edited config.txt wins over the launcher.
  */
 public class Launcher extends Activity {
 
@@ -46,6 +49,8 @@ public class Launcher extends Activity {
     private FrameLayout content;
     private Button[] tabButtons;
     private String versionLabel = "?";
+    private Config config;
+    private String shownFolder;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -55,6 +60,8 @@ public class Launcher extends Activity {
             versionLabel = pi.versionName + " (" + pi.versionCode + ")";
         } catch (Throwable ignored) {
         }
+        shownFolder = DataFolder.dir(this).getAbsolutePath();
+        config = Config.load(DataFolder.dir(this));
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -64,6 +71,10 @@ public class Launcher extends Activity {
         title.setText("Village in the Shade — Launcher " + versionLabel);
         title.setTextSize(20);
         root.addView(title);
+
+        if (!DataFolder.rootActive(this)) {
+            root.addView(permissionCard());
+        }
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -89,7 +100,6 @@ public class Launcher extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         root.addView(actions);
 
-        // Tab bar
         LinearLayout tabRow = new LinearLayout(this);
         tabRow.setOrientation(LinearLayout.HORIZONTAL);
         tabButtons = new Button[TABS.length];
@@ -113,19 +123,89 @@ public class Launcher extends Activity {
         showTab(0);
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Coming back from the permission settings can move the data folder.
+        if (!DataFolder.dir(this).getAbsolutePath().equals(shownFolder)) {
+            recreate();
+        }
+    }
+
+    /** First-run card, the onboarding step the reference apps also have. */
+    private View permissionCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(8, 8, 8, 8);
+        TextView text = new TextView(this);
+        text.setTextSize(15);
+        text.setText("Folder data masih di folder aplikasi. Aktifkan Akses semua file "
+                + "supaya folder datanya jadi \"" + DataFolder.FOLDER_NAME
+                + "\" di penyimpanan utama, seperti aplikasi acuan.");
+        card.addView(text);
+        Button grant = new Button(this);
+        grant.setText("Buka pengaturan izin");
+        grant.setOnClickListener(v -> openPermissionSettings());
+        card.addView(grant);
+        return card;
+    }
+
+    private void openPermissionSettings() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Intent intent = new Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+                return;
+            } catch (Throwable ignored) {
+                try {
+                    startActivity(new Intent(
+                            Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                    return;
+                } catch (Throwable ignoredAgain) {
+                    // fall through to the legacy request
+                }
+            }
+        }
+        if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                    new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 7);
+        }
+    }
+
     private void showTab(int idx) {
         for (int i = 0; i < tabButtons.length; i++) {
             tabButtons[i].setTextColor(i == idx ? Color.BLUE : Color.BLACK);
         }
+        String tab = TABS[idx];
         ScrollView scroll = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(8, 12, 8, 12);
-        TextView text = new TextView(this);
-        text.setTextSize(16);
-        text.setText(tabText(TABS[idx]));
-        body.addView(text);
-        if (TABS[idx].equals("Debug")) {
+
+        boolean hasOpts = false;
+        for (Config.Opt o : Config.OPTS) {
+            if (o.tab.equals(tab)) {
+                hasOpts = true;
+                body.addView(optRow(o));
+            }
+        }
+        if (hasOpts) {
+            TextView note = new TextView(this);
+            note.setTextSize(14);
+            note.setText("Pilihan ditulis ke config.txt di folder data; runtime "
+                    + "membacanya saat Play. Mengedit config.txt dengan tangan juga "
+                    + "boleh, launcher tidak akan menimpanya.");
+            body.addView(note);
+        } else {
+            TextView text = new TextView(this);
+            text.setTextSize(16);
+            text.setText(tabText(tab));
+            body.addView(text);
+        }
+        if (tab.equals("Debug")) {
             Button export = new Button(this);
             export.setText("Export log");
             export.setOnClickListener(v -> exportLog());
@@ -136,18 +216,34 @@ public class Launcher extends Activity {
         content.addView(scroll);
     }
 
+    /** One settings row: a label and a button that cycles the value. */
+    private View optRow(Config.Opt o) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, 6, 0, 6);
+        TextView label = new TextView(this);
+        label.setTextSize(16);
+        label.setText(o.label);
+        row.addView(label, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Button value = new Button(this);
+        value.setText(o.valueLabels[config.get(o)]);
+        value.setOnClickListener(v -> {
+            config.cycle(o);
+            config.save(DataFolder.dir(this));
+            value.setText(o.valueLabels[config.get(o)]);
+        });
+        row.addView(value);
+        return row;
+    }
+
     private String tabText(String tab) {
         File dir = DataFolder.dir(this);
         switch (tab) {
             case "Game":
-                return "Tab Game (anak tangga S2): pilihan permainan yang nanti ditulis ke "
-                        + "config.txt — batas fps, bayangan, perbaikan khusus game.\n\n"
-                        + "Folder data: " + dir.getAbsolutePath() + "\n"
-                        + "Status game: " + (hasGame()
-                                ? "exefs/main ditemukan."
-                                : "belum ada game. Pakai tombol Impor game.");
-            case "Tampilan":
-                return "Tab Tampilan (S2): resolusi render, upscale, anti-aliasing.";
+                return "Status game: " + (hasGame()
+                        ? "exefs/main ditemukan."
+                        : "belum ada game. Pakai tombol Impor game.");
             case "Kontrol":
                 return "Tab Kontrol: pemetaan gamepad. Editor tata letak tombol ada di "
                         + "tombol Editor kontrol di atas.";
@@ -158,15 +254,13 @@ public class Launcher extends Activity {
                 return "Tab Mods: mod format Atmosphere di folder mods/<Nama>/ (romfs, exefs, "
                         + "exefs_patches) — nanti, mengikuti pola yang sama.";
             case "Lanjutan":
-                return "Tab Lanjutan: memori yang terlihat oleh game dan opsi ahli lain (S2).";
+                return "Tab Lanjutan: opsi ahli lain, menyusul.";
             case "Debug":
                 return "Tab Debug: ekspor log dan opsi diagnosis.\n\n"
                         + "Versi aplikasi: " + versionLabel + "\n"
                         + "Folder data: " + dir.getAbsolutePath() + "\n"
+                        + "Config: " + new File(dir, "config.txt").getAbsolutePath() + "\n"
                         + "Crash handler terpasang sejak VillageApp (kode pertama aplikasi).";
-            case "RAM":
-                return "Tab RAM (S2): preset hemat RAM seperti di AWL — game melihat 3,2 GB "
-                        + "seperti Switch, atau lebih kecil untuk HP kelas bawah.";
             default:
                 return tab;
         }
@@ -200,6 +294,7 @@ public class Launcher extends Activity {
                 .append(", exported ").append(stamp).append(" ===\n");
         sb.append("Data folder: ").append(DataFolder.dir(this)).append("\n\n");
         appendFile(sb, new File(DataFolder.dir(this), "nx.log"), "nx.log");
+        appendFile(sb, new File(DataFolder.dir(this), "config.txt"), "config.txt");
         appendFile(sb, new File(DataFolder.dir(this), "launcher_crash.txt"),
                 "launcher_crash.txt");
         appendFile(sb, new File(getFilesDir(), "launcher_crash.txt"),

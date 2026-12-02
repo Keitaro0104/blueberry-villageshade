@@ -33,10 +33,20 @@ Design contract and roadmap: `README.md` and `docs/LAUNCHER-ANATOMY.md`.
 There is no Gradle wrapper yet. CI (`.github/workflows/build.yml`) downloads
 Gradle 8.10.2, builds `assembleDebug` with JDK 17 / AGP 8.6.1 / compileSdk 35,
 and attaches the APK to a Release named `build-<run number>`. The APK is a
-sideload test build with the Android debug signature.
+sideload test build signed with the project's fixed debug key:
+`village-debug.keystore.b64` in the repo root (a throwaway debug key,
+committed base64 because it is binary), decoded by `app/build.gradle` at
+configuration time; cert SHA-256
+9e9c77bbeb36af791a4a20f20c5e36895f5cd0a0b6ca9a2df292b75b77d6694d.
+Without a fixed key each CI runner mints its own, and Android then refuses
+to install updates ("package conflicts with an existing package") — that is
+exactly what happened between build-1 and build-6.
 
 ## State
 
-- S1 (launcher skeleton) is the current code: crash handler in `VillageApp`,
-  tabbed `Launcher`, `:import` / `:game` / `:relaunch` processes, one-file log
-  export. No runtime, no importer yet.
+- S1 (launcher skeleton) shipped as v0.1.0 and passed its phone test.
+- S2 (this code, v0.2.0): `Config` writes the Game/Tampilan/RAM tab choices to
+  `config.txt` (`NX_*` keys); a hand-edited config wins via `launcher_last.txt`.
+  `DataFolder` prefers the storage-root `SOS Village` folder once All files
+  access is granted (the `Launcher` shows the first-run permission card).
+  No runtime, no importer yet.

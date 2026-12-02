@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S1 — launcher skeleton
+## Status: S2 — config + data folder permission
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -22,10 +22,17 @@ and will verify its exact build ID before anything runs.
 - Launcher and runtime will only ever talk through small text files in the
   data folder `SOS Village` (`config.txt`, `nx.log`, `nx.log.prev`, ...).
   That contract is the design; there is no runtime yet.
+- S2: the Game, Tampilan and RAM tabs hold real choices (fps limit, on-screen
+  gamepad, resolution scale, anti-aliasing, memory the game sees) written to
+  `config.txt` as `NX_*` keys. A hand-edited `config.txt` wins: the launcher
+  keeps its last written text in `launcher_last.txt` and adopts a file that
+  no longer matches it. The launcher also asks for All files access on first
+  run, so the data folder can be `SOS Village` on the storage root instead
+  of the app folder fallback.
 
 ## Roadmap
 
-- **S2** — tabs write/read `config.txt` (`NX_*` keys), hand-edited config wins.
+- **S2** — done (see above).
 - **S3** — importer frame: pick `.nsp`/`.xci` + `prod.keys`, verify the known
   Village exefs build ID.
 - **S4** — Play + one-time Prepare step with a dummy runtime that draws a
