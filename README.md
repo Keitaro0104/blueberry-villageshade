@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S5e — first execution stage
+## Status: S5f — execution without rtld
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -73,16 +73,24 @@ and will verify its exact build ID before anything runs.
   records them as build-time .nrs import libraries (NmplDLL.nrs,
   lz4.nrs, with the developer's own C:/ paths) — they are reported as
   unresolved, never faked. Phone test passed 2026-12-02, PR #7 merged.
-- **S5e** — this code: the first execution stage. Every SVC
-  instruction in the text segments (64 sites on this dump) is patched
-  to a BRK so a guest kernel request can never enter the Linux kernel
-  with a garbage syscall number; reaching one raises a trap that
-  reports the SVC id. The modules' init functions (DT_INIT +
-  .init_array: rtld 1, sdk 84, main 458) are then called in dependency
-  order on a dedicated thread, each call trapped — the run stops at
-  the first trap and reports where and why. A 20-second watchdog
-  abandons a stuck run without unmapping under it.
-- **S5f+** — the mini-kernel that answers the trapped requests, HLE
+- **S5e** — the first execution stage. Every SVC instruction in the
+  text segments (64 sites on this dump) is patched to a BRK so a guest
+  kernel request can never enter the Linux kernel with a garbage
+  syscall number; reaching one raises a trap that reports the SVC id.
+  The modules' init functions are then called in dependency order on
+  a dedicated thread, each call trapped — the run stops at the first
+  trap and reports where and why. A 20-second watchdog abandons a
+  stuck run without unmapping under it. Phone test passed 2026-12-02:
+  the run stopped inside rtld's init (SIGSEGV at rtld+0x1c54,
+  dereferencing a raw module-relative offset) — rtld is the Horizon
+  loader itself and expects the kernel entry contract, so it is not
+  ours to run.
+- **S5f** — this code: rtld's init is skipped (this runtime replaces
+  the loader; rtld's linked functions remain available as a library).
+  sdk's 84 and main's 458 init functions run under the same trap, and
+  the trap report now includes registers x0–x8 and sp, which is what
+  the next diagnosis reads.
+- **S5g+** — the mini-kernel that answers the trapped requests, HLE
   services, and NVN over Vulkan.
 
 ## Build
