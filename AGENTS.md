@@ -17,8 +17,9 @@ Design contract and roadmap: `README.md` and `docs/LAUNCHER-ANATOMY.md`.
   anything extracted from them. The exefs build ID of the owner's dump
   (main: `4c36bd67effc6f7a51f6fb85715c60b69c4cd0db`) is a fact, not content.
 - **Small steps, one rung at a time** (S1, S2, ... in the README). Do not
-  start the next rung without the owner's go-ahead. The owner reviews and
-  merges pull requests himself.
+  start the next rung without the owner's go-ahead. Pull requests stay,
+  but the assistant merges each one itself once CI is green; the owner
+  only tests APKs and gives the go-ahead (owner's decision, 2026-12-02).
 - **Launcher ↔ runtime contract is files, not IPC**: small text files in the
   data folder `SOS Village` (`config.txt`, `nx.log`, `nx.log.prev`,
   `launcher_crash.txt`). Keep Java thin; intelligence belongs in native code
@@ -96,16 +97,23 @@ exactly what happened between build-1 and build-6.
   (C:/IP043SJ/tool/NMPL_Export/.../NmplDLL.nrs and lz4.nrs, plus
   nnSdk.nss = sdk). Report them honestly; do not invent definitions.
   Phone test passed 2026-12-02.
-- S5e (this code, v0.9.0): first execution stage. All SVC instructions
+- S5e (v0.9.0, PR #8, merged): first execution stage. All SVC instructions
   in the text segments are patched to BRK before running (64 sites on
   this dump; a raw guest SVC would enter the Linux kernel with a
   garbage syscall number in x8, so it must never execute unpatched).
   Init functions (DT_INIT + .init_array read after relocation; entries
-  may be raw offsets or already-absolute — accept both) run in rtld,
-  sdk, main order on a dedicated 32 MB-stack thread; a sigaction trap
-  (SEGV/ILL/TRAP/BUS/ABRT on an altstack) records signal, PC as
-  module+offset, fault address and the SVC id recovered from the patch
-  table, then siglongjmps out and the run stops at the first trap. The
-  JNI side watches for 20 s; on timeout it reports, detaches, and
-  deliberately leaks the mappings. Host build only censuses (init
-  counts rtld 1, sdk 84, main 458) — execution is ARM64-only.
+  may be raw offsets or already-absolute — accept both) run on a
+  dedicated 32 MB-stack thread; a sigaction trap (SEGV/ILL/TRAP/BUS/
+  ABRT on an altstack) records signal, PC as module+offset, fault
+  address and the SVC id recovered from the patch table, then
+  siglongjmps out and the run stops at the first trap. The JNI side
+  watches for 20 s; on timeout it reports, detaches, and deliberately
+  leaks the mappings. Phone test 2026-12-02: stopped in rtld's init —
+  SIGSEGV at rtld+0x1c54 (`ldr x8, [x3, #0x20]`, x3 = 0x5048, a raw
+  module-relative offset into rtld's bss). rtld is the Horizon loader;
+  its init expects the kernel entry contract. We replace rtld, we do
+  not run it.
+- S5f (this code, v0.10.0): rtld's init is skipped; sdk (84) then main
+  (458) inits run under the same trap, and the trap report also dumps
+  registers x0–x8 and sp from the ucontext. Host build only censuses
+  (skip line + sdk/main counts) — execution is ARM64-only.
