@@ -1,12 +1,12 @@
 /*
- * S5a: the first native step of the runtime - open the game's real NSO
- * files from native code, parse the NSO0 header, decompress the segments
- * (LZ4) and report sizes plus an FNV-1a hash per segment. Nothing is
- * executed yet; this proves the loader's foundation on the device:
- * header layout, build ID, and bit-exact decompression of the owner's
- * own dump. The same file compiles on a PC with -DNSO_HOST_TEST for a
- * test harness, so the decoder is verified against the real files
- * before it ever ships in the APK.
+ * The native loader steps of the runtime, grown one rung at a time:
+ * S5a parses the NSO0 header and decompresses the segments (LZ4),
+ * reporting sizes plus an FNV-1a hash per segment; S5b also maps each
+ * module into memory with final permissions and verifies the bytes from
+ * the mapped memory; S5c applies the same-module relocations found via
+ * MOD0/.dynamic. Nothing is executed yet. The same file compiles on a
+ * PC with -DNSO_HOST_TEST for a test harness, so every step is verified
+ * against the owner's real dump before it ever ships in the APK.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -17,6 +17,21 @@
 static uint32_t rd32(const unsigned char *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16)
             | ((uint32_t)p[3] << 24);
+}
+
+static uint64_t rd64(const unsigned char *p) {
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; i--) {
+        v = (v << 8) | p[i];
+    }
+    return v;
+}
+
+static void wr64(unsigned char *p, uint64_t v) {
+    for (int i = 0; i < 8; i++) {
+        p[i] = (unsigned char)(v & 0xFF);
+        v >>= 8;
+    }
 }
 
 static uint64_t fnv1a(const unsigned char *data, size_t len) {
@@ -325,6 +340,240 @@ static void nso_map_dir(const char *dir, char *out, size_t out_cap) {
     }
 }
 
+/*
+ * S5c: relocate one module after mapping it. The module's own MOD0 header
+ * (pointed to by the word at image offset 4) locates .dynamic; its RELA and
+ * JMPREL tables list every pointer slot the loader must fix. For ABS64
+ * (257), GLOB_DAT (1025) and JUMP_SLOT (1026) entries whose symbol is
+ * defined inside this same module, the slot becomes
+ * base + st_value + addend. Entries naming undefined symbols are imports
+ * from another module: counted and left for cross-module linking (S5d).
+ * Census on the owner's dump before writing this: zero RELATIVE entries;
+ * sdk is nearly self-contained (19017 of 19027 local), main defers all 624
+ * of its entries to sdk, rtld defers its 2.
+ */
+static void reloc_one(const char *path, const char *label, char *out,
+                      size_t out_cap) {
+    size_t used = strlen(out);
+    char *w = out + used;
+    size_t cap = out_cap - used;
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        snprintf(w, cap, "relokasi: %s - tidak bisa dibuka\n", label);
+        return;
+    }
+    fseek(f, 0, SEEK_END);
+    long file_len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char *buf = (unsigned char *)malloc((size_t)file_len);
+    if (!buf || fread(buf, 1, (size_t)file_len, f) != (size_t)file_len) {
+        snprintf(w, cap, "relokasi: %s - gagal dibaca\n", label);
+        free(buf);
+        fclose(f);
+        return;
+    }
+    fclose(f);
+    if (file_len < 0x100 || memcmp(buf, "NSO0", 4) != 0) {
+        snprintf(w, cap, "relokasi: %s - bukan NSO0\n", label);
+        free(buf);
+        return;
+    }
+    uint32_t flags = rd32(buf + 0x0C);
+    struct seg segs[3];
+    const char *names[3] = {"text", "rodata", "data"};
+    for (int i = 0; i < 3; i++) {
+        const unsigned char *hdr = buf + 0x10 + i * 0x10;
+        segs[i].name = names[i];
+        segs[i].file_off = rd32(hdr);
+        segs[i].mem_off = rd32(hdr + 4);
+        segs[i].decomp_size = rd32(hdr + 8);
+        segs[i].comp_size = rd32(buf + 0x60 + i * 4);
+        segs[i].compressed = (flags >> i) & 1;
+    }
+    uint32_t bss_size = rd32(buf + 0x3C);
+    size_t bss_off = (size_t)segs[2].mem_off + segs[2].decomp_size;
+    size_t span = bss_off + bss_size;
+    for (int i = 0; i < 3; i++) {
+        size_t end = (size_t)segs[i].mem_off + segs[i].decomp_size;
+        if (end > span) span = end;
+    }
+    size_t aligned_span = align_up(span, 0x1000);
+    unsigned char *base = (unsigned char *)mmap(
+            NULL, aligned_span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) {
+        snprintf(w, cap, "relokasi: %s - mmap GAGAL\n", label);
+        free(buf);
+        return;
+    }
+    int copied = 1;
+    for (int i = 0; i < 3 && copied; i++) {
+        struct seg *s = &segs[i];
+        unsigned char *tmp =
+                (unsigned char *)malloc(s->decomp_size ? s->decomp_size : 1);
+        if (!tmp) {
+            copied = 0;
+            break;
+        }
+        long produced = -1;
+        if (s->compressed) {
+            if (s->file_off + s->comp_size <= (uint32_t)file_len) {
+                produced = lz4_decompress_block(buf + s->file_off,
+                                                s->comp_size, tmp,
+                                                s->decomp_size);
+            }
+        } else if (s->file_off + s->decomp_size <= (uint32_t)file_len) {
+            memcpy(tmp, buf + s->file_off, s->decomp_size);
+            produced = (long)s->decomp_size;
+        }
+        if (produced == (long)s->decomp_size) {
+            unsigned char *dst = base + s->mem_off;
+            size_t range = align_up(s->decomp_size, 0x1000);
+            if (mprotect(dst, range, PROT_READ | PROT_WRITE) == 0) {
+                memcpy(dst, tmp, s->decomp_size);
+            } else {
+                copied = 0;
+            }
+        } else {
+            copied = 0;
+        }
+        free(tmp);
+    }
+    free(buf);
+    if (!copied) {
+        snprintf(w, cap, "relokasi: %s - segmen gagal disalin\n", label);
+        munmap(base, aligned_span);
+        return;
+    }
+
+    uint32_t mod0_off = rd32(base + 4);
+    if (mod0_off + 28 > span || memcmp(base + mod0_off, "MOD0", 4) != 0) {
+        snprintf(w, cap, "relokasi: %s - MOD0 tidak ketemu\n", label);
+        munmap(base, aligned_span);
+        return;
+    }
+    unsigned char *mod0 = base + mod0_off;
+    size_t dyn_off = (size_t)mod0_off + rd32(mod0 + 4);
+    uint64_t rela = 0, relasz = 0, jmprel = 0, pltrelsz = 0, symtab = 0,
+             strtab = 0;
+    for (size_t d = dyn_off; d + 16 <= span; d += 16) {
+        int64_t tag = (int64_t)rd64(base + d);
+        uint64_t val = rd64(base + d + 8);
+        if (tag == 0) break;
+        switch (tag) {
+            case 7: rela = val; break;
+            case 8: relasz = val; break;
+            case 23: jmprel = val; break;
+            case 2: pltrelsz = val; break;
+            case 6: symtab = val; break;
+            case 5: strtab = val; break;
+            default: break;
+        }
+    }
+    long applied = 0, deferred = 0, other = 0, verified = 0;
+    char examples[2][192];
+    int n_examples = 0;
+    uint64_t tables[2][2] = {{rela, relasz}, {jmprel, pltrelsz}};
+    for (int t = 0; t < 2; t++) {
+        uint64_t tab = tables[t][0], tsz = tables[t][1];
+        if (tab == 0 || tsz == 0 || tab + tsz > span) continue;
+        for (uint64_t e = tab; e + 24 <= tab + tsz; e += 24) {
+            uint64_t off = rd64(base + e);
+            uint64_t info = rd64(base + e + 8);
+            int64_t add = (int64_t)rd64(base + e + 16);
+            uint32_t type = (uint32_t)info;
+            uint32_t sym = (uint32_t)(info >> 32);
+            if (type != 257 && type != 1025 && type != 1026) {
+                other++;
+                continue;
+            }
+            if (off + 8 > span) {
+                other++;
+                continue;
+            }
+            uint64_t value;
+            const unsigned char *sym_ent = NULL;
+            if (sym == 0) {
+                value = (uint64_t)base + (uint64_t)add;
+            } else {
+                if (symtab == 0 || symtab + (uint64_t)sym * 24 + 24 > span) {
+                    other++;
+                    continue;
+                }
+                sym_ent = base + symtab + (size_t)sym * 24;
+                uint16_t shndx = (uint16_t)(sym_ent[6] | (sym_ent[7] << 8));
+                if (shndx == 0) {
+                    deferred++;
+                    continue;
+                }
+                value = (uint64_t)base + rd64(sym_ent + 8) + (uint64_t)add;
+            }
+            wr64(base + off, value);
+            applied++;
+            if (rd64(base + off) == value && value >= (uint64_t)base &&
+                value < (uint64_t)base + span) {
+                verified++;
+            }
+            if (sym_ent != NULL && n_examples < 2 && strtab != 0) {
+                uint32_t name_off = rd32(sym_ent);
+                if (strtab + name_off < span) {
+                    const char *sn = (const char *)(base + strtab + name_off);
+                    size_t avail = span - (size_t)(strtab + name_off);
+                    char clean[49];
+                    size_t k = 0;
+                    while (k < 48 && k < avail && sn[k] != '\0') {
+                        clean[k] = (sn[k] >= 32 && sn[k] < 127) ? sn[k] : '?';
+                        k++;
+                    }
+                    clean[k] = '\0';
+                    snprintf(examples[n_examples], sizeof(examples[0]),
+                             "  contoh: %s @ +0x%llx -> 0x%llx\n", clean,
+                             (unsigned long long)off,
+                             (unsigned long long)value);
+                    n_examples++;
+                }
+            }
+        }
+    }
+    /* Final permissions, same as the mapping step. */
+    const int perms[3] = {PROT_READ | PROT_EXEC, PROT_READ,
+                          PROT_READ | PROT_WRITE};
+    for (int i = 0; i < 2; i++) {
+        mprotect(base + segs[i].mem_off,
+                 align_up(segs[i].decomp_size, 0x1000), perms[i]);
+    }
+    mprotect(base + segs[2].mem_off, aligned_span - segs[2].mem_off, perms[2]);
+
+    int n = snprintf(w, cap,
+                     "relokasi: %s - MOD0 @ +0x%x, .dynamic @ +0x%zx\n",
+                     label, mod0_off, dyn_off);
+    w += n;
+    cap -= (size_t)n;
+    n = snprintf(w, cap,
+                 "  %ld diterapkan (simbol lokal), %ld impor ditunda, "
+                 "%ld lain; terverifikasi %ld\n",
+                 applied, deferred, other, verified);
+    w += n;
+    cap -= (size_t)n;
+    for (int i = 0; i < n_examples; i++) {
+        n = snprintf(w, cap, "%s", examples[i]);
+        w += n;
+        cap -= (size_t)n;
+    }
+    munmap(base, aligned_span);
+}
+
+/* Relocates main, sdk and rtld inside the given exefs folder. */
+static int nso_reloc_dir(const char *dir, char *out, size_t out_len) {
+    out[0] = 0;
+    const char *names[3] = {"main", "sdk", "rtld"};
+    for (int i = 0; i < 3; i++) {
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+        reloc_one(path, names[i], out, out_len);
+    }
+    return 0;
+}
+
 #ifdef NSO_HOST_TEST
 int main(int argc, char **argv) {
     if (argc < 2) {
@@ -335,6 +584,8 @@ int main(int argc, char **argv) {
     nso_inspect_dir(argv[1], report, sizeof(report));
     fputs(report, stdout);
     nso_map_dir(argv[1], report, sizeof(report));
+    fputs(report, stdout);
+    nso_reloc_dir(argv[1], report, sizeof(report));
     fputs(report, stdout);
     return 0;
 }
@@ -359,6 +610,17 @@ Java_io_github_keitaro0104_village_GameActivity_nativeMapNso(
     const char *path = (*env)->GetStringUTFChars(env, dir, NULL);
     static char report[8192];
     nso_map_dir(path, report, sizeof(report));
+    (*env)->ReleaseStringUTFChars(env, dir, path);
+    return (*env)->NewStringUTF(env, report);
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_keitaro0104_village_GameActivity_nativeRelocateNso(
+        JNIEnv *env, jclass clazz, jstring dir) {
+    (void)clazz;
+    const char *path = (*env)->GetStringUTFChars(env, dir, NULL);
+    static char report[8192];
+    nso_reloc_dir(path, report, sizeof(report));
     (*env)->ReleaseStringUTFChars(env, dir, path);
     return (*env)->NewStringUTF(env, report);
 }
