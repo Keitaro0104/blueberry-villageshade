@@ -74,8 +74,15 @@ exactly what happened between build-1 and build-6.
   CI; the APK now carries lib/arm64-v8a/libvillage_runtime.so. Phone test
   passed 2026-12-02: all nine segment FNVs from the phone identical to
   the PC run (PR #4, merged).
-- S5b (this code, v0.6.0): the native layer maps each module into memory
-  (reserve span with mmap PROT_NONE, copy segments to their memory
-  offsets, mprotect text RX / rodata R / data+bss RW), verifies FNV from
-  the mapped memory, then unmaps. Host-tested on the PC the same way
-  before shipping. Nothing is executed yet; relocations are next.
+- S5b (v0.6.0, PR #5, merged): the native layer maps each module into
+  memory (reserve span with mmap PROT_NONE, copy segments to their
+  memory offsets, mprotect text RX / rodata R / data+bss RW), verifies
+  FNV from the mapped memory, then unmaps. Phone test passed 2026-12-02.
+- S5c (this code, v0.7.0): after mapping, apply same-module relocations
+  (MOD0 via the word at image offset 4 → .dynamic → RELA + JMPREL;
+  ABS64/GLOB_DAT/JUMP_SLOT with a locally defined symbol get
+  base + st_value + addend; undefined symbols are imports, counted and
+  deferred to S5d cross-module linking). Verified on the owner's dump:
+  these NSOs contain zero RELATIVE entries; sdk applies 19017 and
+  defers 10, main defers all 624 (its framework lives in sdk), rtld
+  defers 2. Host-tested on the PC before shipping; nothing executed yet.
