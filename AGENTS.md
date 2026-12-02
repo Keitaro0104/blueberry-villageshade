@@ -86,8 +86,8 @@ exactly what happened between build-1 and build-6.
   these NSOs contain zero RELATIVE entries; sdk applies 19017 and
   defers 10, main defers all 624, rtld defers 2. Phone test passed
   2026-12-02.
-- S5d (this code, v0.8.0): map all three modules at once and link the
-  deferred imports by name across modules (symbol counts: DT_HASH
+- S5d (v0.8.0, PR #7, merged): map all three modules at once and link
+  the deferred imports by name across modules (symbol counts: DT_HASH
   nchain for main = 679, GNU-hash count for sdk = 23042, strtab-gap
   fallback for rtld = 3). Result on the owner's dump: sdk links 10/10,
   rtld 2/2, main 213/624. The 411 unresolved are almost all Nmpl
@@ -95,4 +95,17 @@ exactly what happened between build-1 and build-6.
   DT_NEEDED names their origin — build-time .nrs import libraries
   (C:/IP043SJ/tool/NMPL_Export/.../NmplDLL.nrs and lz4.nrs, plus
   nnSdk.nss = sdk). Report them honestly; do not invent definitions.
-  Host-tested on the PC before shipping; nothing executed yet.
+  Phone test passed 2026-12-02.
+- S5e (this code, v0.9.0): first execution stage. All SVC instructions
+  in the text segments are patched to BRK before running (64 sites on
+  this dump; a raw guest SVC would enter the Linux kernel with a
+  garbage syscall number in x8, so it must never execute unpatched).
+  Init functions (DT_INIT + .init_array read after relocation; entries
+  may be raw offsets or already-absolute — accept both) run in rtld,
+  sdk, main order on a dedicated 32 MB-stack thread; a sigaction trap
+  (SEGV/ILL/TRAP/BUS/ABRT on an altstack) records signal, PC as
+  module+offset, fault address and the SVC id recovered from the patch
+  table, then siglongjmps out and the run stops at the first trap. The
+  JNI side watches for 20 s; on timeout it reports, detaches, and
+  deliberately leaks the mappings. Host build only censuses (init
+  counts rtld 1, sdk 84, main 458) — execution is ARM64-only.
