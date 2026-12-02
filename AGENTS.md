@@ -47,8 +47,16 @@ exactly what happened between build-1 and build-6.
 - S1 (launcher skeleton) shipped as v0.1.0 and passed its phone test.
 - S2 shipped as v0.2.0 (PR #1, merged): `Config` + `config.txt`, data folder
   permission card.
-- S3 (this code, v0.3.0): the importer takes the exefs folder route —
+- S3 shipped as v0.3.x (PR #2): the importer takes the exefs folder route —
   `ImportActivity` copies main/sdk/rtld/main.npdm into the data folder and
   `NsoInfo` verifies the NSO build ID (header offset 0x40) against
   `4c36bd67effc6f7a51f6fb85715c60b69c4cd0db`; the Game tab and Play enforce
-  the same lock. No runtime yet; the .nsp/.xci importer is a later rung.
+  the same lock. Phone test passed 2026-12-02. Two field fixes rode along:
+  v0.3.1 adds window-insets padding (Android 15/16 edge-to-edge hid the
+  launcher's top row on the owner's phone) and v0.3.2 makes the import copy
+  atomic via a .tmp file (a failed SAF copy had left a 0-byte main).
+  No runtime yet; the .nsp/.xci importer is a later rung.
+- S4 (this code, v0.4.0): Play + the one-time Prepare step with a dummy
+  runtime — `Prepare` fingerprints the exefs files into the marker
+  `spirv/import.txt`, and the `:game` process shows session diagnostics
+  (build ID, config.txt values, file inventory) on screen and in `nx.log`.
