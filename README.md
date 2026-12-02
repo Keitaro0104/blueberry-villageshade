@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S5f — execution without rtld
+## Status: S5g — descriptor fixup, DT_INIT only
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -85,12 +85,21 @@ and will verify its exact build ID before anything runs.
   dereferencing a raw module-relative offset) — rtld is the Horizon
   loader itself and expects the kernel entry contract, so it is not
   ours to run.
-- **S5f** — this code: rtld's init is skipped (this runtime replaces
-  the loader; rtld's linked functions remain available as a library).
+- **S5f** — rtld's init is skipped (this runtime replaces the
+  loader; rtld's linked functions remain available as a library).
   sdk's 84 and main's 458 init functions run under the same trap, and
-  the trap report now includes registers x0–x8 and sp, which is what
-  the next diagnosis reads.
-- **S5g+** — the mini-kernel that answers the trapped requests, HLE
+  the trap report now includes registers x0–x8 and sp. Phone test
+  passed as a diagnosis 2026-12-02: sdk's DT_INIT stopped inside
+  nn::ro::ProtectRelro dereferencing a raw offset (0xb85008) taken
+  from the module's descriptor block — the block of pointers right
+  after .dynamic that no relocation covers (verified 0 of 28 slots);
+  fixing it up is the loader's job.
+- **S5g** — this code: the descriptor fixup (scan from the end of
+  .dynamic, past the GOT, and add the load base to every raw pointer
+  in the block: main 36, sdk 27, rtld 7 slots on this dump), and the
+  execution now calls DT_INIT only, sdk then main — DT_INIT runs the
+  module's own init_array, as rtld does on the console.
+- **S5h+** — the mini-kernel that answers the trapped requests, HLE
   services, and NVN over Vulkan.
 
 ## Build

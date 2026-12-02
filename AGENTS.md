@@ -113,7 +113,26 @@ exactly what happened between build-1 and build-6.
   module-relative offset into rtld's bss). rtld is the Horizon loader;
   its init expects the kernel entry contract. We replace rtld, we do
   not run it.
-- S5f (this code, v0.10.0): rtld's init is skipped; sdk (84) then main
-  (458) inits run under the same trap, and the trap report also dumps
-  registers x0–x8 and sp from the ucontext. Host build only censuses
-  (skip line + sdk/main counts) — execution is ARM64-only.
+- S5f (v0.10.0, PR #9, merged): rtld's init is skipped; sdk (84) then
+  main (458) inits run under the same trap, and the trap report also
+  dumps registers x0–x8 and sp from the ucontext. Phone test
+  2026-12-02: sdk's DT_INIT stopped in nn::ro::ProtectRelro (defined
+  at sdk+0x150670) dereferencing 0xb85008, a raw offset its caller
+  loaded from the module descriptor block at sdk+0xb685a0..0xb68680.
+  Verified by census: 0 of the block's 28 slots are covered by any
+  RELA/JMPREL entry; the block's values are raw offsets by design
+  (init_array begin/end, MOD0, _DYNAMIC, text pointers) and fixing
+  them is the loader's job. Disassembly also proved DT_INIT walks
+  its own init_array after calling __nnmusl_init_dso and
+  nn::ro::ProtectRelro — calling init_array entries from the loader
+  (S5e/S5f) was structurally wrong; rtld calls DT_INIT only (Peanuts'
+  loader.c agrees).
+- S5g (this code, v0.11.0): two changes. (1) fixup_descriptor: scan
+  from the end of .dynamic — skipping zeros, small values and the
+  GOT's already-absolute entries — to the descriptor block, then add
+  the load base to every plausible raw offset in it (0x1000 <= v <
+  span), leaving zero/small fields alone and stopping at the first
+  absolute value; host census on this dump: main 36, sdk 27, rtld 7
+  slots fixed. (2) Execution calls DT_INIT only (sdk at +0x400, main
+  at +0x10), trapped as before with the register dump. Host build
+  only censuses — execution is ARM64-only.

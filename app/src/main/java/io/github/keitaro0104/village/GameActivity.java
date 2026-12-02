@@ -177,7 +177,7 @@ public class GameActivity extends Activity {
             text.append("tautan: library village_runtime gagal dimuat\n");
         }
 
-        text.append("\nEksekusi (S5f):\n");
+        text.append("\nEksekusi (S5g):\n");
         if (NATIVE_READY) {
             try {
                 String execReport = nativeExecNso(
@@ -191,10 +191,11 @@ public class GameActivity extends Activity {
             text.append("jalan: library village_runtime gagal dimuat\n");
         }
 
-        text.append("\nRuntime beneran belum ada - ini anak tangga S5f ")
-                .append("(init rtld dilewati; init sdk dan main dipanggil ")
-                .append("dengan jebakan + tangkapan register).\nBerikutnya: ")
-                .append("menjawab permintaan kernel itu (kernel mini).");
+        text.append("\nRuntime beneran belum ada - ini anak tangga S5g ")
+                .append("(blok deskriptor dibetulkan, lalu DT_INIT sdk dan ")
+                .append("main dipanggil; init_array dijalankan modul ")
+                .append("sendiri).\nBerikutnya: ")
+                .append("menjawab permintaan kernel pertama (kernel mini).");
 
         writeLog(dir, text.toString());
 

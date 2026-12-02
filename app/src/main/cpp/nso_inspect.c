@@ -609,6 +609,7 @@ struct link_mod {
     uint32_t bss_size;
     uint64_t rela, relasz, jmprel, pltrelsz, symtab, strtab;
     uint64_t init, init_array, init_arraysz;
+    uint64_t dyn_end;
     long nsyms;
     int loaded;
 };
@@ -747,9 +748,11 @@ static int load_link_mod(const char *dir, struct link_mod *m, char *out,
     uint64_t hash = 0, gnu_hash = 0;
     m->rela = m->relasz = m->jmprel = m->pltrelsz = m->symtab = m->strtab = 0;
     m->init = m->init_array = m->init_arraysz = 0;
+    m->dyn_end = dyn_off;
     for (size_t d = dyn_off; d + 16 <= span; d += 16) {
         int64_t tag = (int64_t)rd64(m->base + d);
         uint64_t val = rd64(m->base + d + 8);
+        m->dyn_end = d + 16;
         if (tag == 0) break;
         switch (tag) {
             case 7: m->rela = val; break;
@@ -1085,99 +1088,134 @@ static void *exec_thread_main(void *arg) {
     int stopped = 0;
     for (int oi = 0; oi < 2 && !stopped; oi++) {
         struct link_mod *m = &mods[order[oi]];
-        long total = (m->init != 0 ? 1 : 0) +
-                     (long)(m->init_arraysz / 8);
-        long done_count = 0;
-        for (long idx = -1; idx < (long)(m->init_arraysz / 8); idx++) {
-            unsigned long addr;
-            if (idx < 0) {
-                if (m->init == 0) {
-                    continue;
-                }
-                addr = (unsigned long)m->base + (unsigned long)m->init;
+        if (m->init == 0) {
+            exec_line(job, "jalan: %s - tidak ada DT_INIT\n", m->label);
+            continue;
+        }
+        unsigned long addr = (unsigned long)m->base +
+                             (unsigned long)m->init;
+        g_trap_set = 0;
+        if (sigsetjmp(g_jmp, 1) == 0) {
+            void (*fn)(void) = (void (*)(void))addr;
+            fn();
+            exec_line(job,
+                      "jalan: %s - DT_INIT selesai bersih (init_array "
+                      "%ld fungsi dijalankan modul sendiri)\n",
+                      m->label, (long)(m->init_arraysz / 8));
+        } else {
+            unsigned long pc = g_trap_pc;
+            unsigned long off = 0;
+            const char *where = module_of(mods, pc, &off);
+            char where_buf[64];
+            if (where != NULL) {
+                snprintf(where_buf, sizeof(where_buf), "%s+0x%lx",
+                         where, off);
             } else {
-                uint64_t raw = rd64(m->base + m->init_array +
-                                    (size_t)idx * 8);
-                unsigned long b = (unsigned long)m->base;
-                addr = (raw >= b && raw < b + m->span)
-                               ? (unsigned long)raw
-                               : b + (unsigned long)raw;
+                snprintf(where_buf, sizeof(where_buf), "0x%lx", pc);
             }
-            g_trap_set = 0;
-            if (sigsetjmp(g_jmp, 1) == 0) {
-                void (*fn)(void) = (void (*)(void))addr;
-                fn();
-                done_count++;
-            } else {
-                unsigned long pc = g_trap_pc;
-                unsigned long off = 0;
-                const char *where = module_of(mods, pc, &off);
-                char where_buf[64];
-                if (where != NULL) {
-                    snprintf(where_buf, sizeof(where_buf), "%s+0x%lx",
-                             where, off);
-                } else {
-                    snprintf(where_buf, sizeof(where_buf), "0x%lx", pc);
+            if (g_trap_sig == SIGTRAP) {
+                long imm = -1;
+                for (size_t s = 0; s < g_sites_n; s++) {
+                    if ((unsigned long)g_sites[s].addr == pc) {
+                        imm = (long)g_sites[s].imm;
+                        break;
+                    }
                 }
-                if (g_trap_sig == SIGTRAP) {
-                    long imm = -1;
-                    for (size_t s = 0; s < g_sites_n; s++) {
-                        if ((unsigned long)g_sites[s].addr == pc) {
-                            imm = (long)g_sites[s].imm;
-                            break;
-                        }
-                    }
-                    if (imm >= 0) {
-                        exec_line(job,
-                                  "jalan: %s berhenti di fungsi init "
-                                  "ke-%ld/%ld: SVC #0x%02lx di %s\n",
-                                  m->label, done_count + 1, total, imm,
-                                  where_buf);
-                    } else {
-                        exec_line(job,
-                                  "jalan: %s berhenti di fungsi init "
-                                  "ke-%ld/%ld: BRK di %s\n",
-                                  m->label, done_count + 1, total,
-                                  where_buf);
-                    }
+                if (imm >= 0) {
+                    exec_line(job,
+                              "jalan: %s berhenti di DT_INIT: SVC "
+                              "#0x%02lx di %s\n",
+                              m->label, imm, where_buf);
                 } else {
                     exec_line(job,
-                              "jalan: %s berhenti di fungsi init "
-                              "ke-%ld/%ld: sinyal %d, PC di %s, alamat "
-                              "0x%lx\n",
-                              m->label, done_count + 1, total,
-                              g_trap_sig, where_buf, g_trap_addr);
+                              "jalan: %s berhenti di DT_INIT: BRK di %s\n",
+                              m->label, where_buf);
                 }
+            } else {
                 exec_line(job,
-                          "jalan: register x0=0x%lx x1=0x%lx x2=0x%lx "
-                          "x3=0x%lx x4=0x%lx x5=0x%lx x6=0x%lx x7=0x%lx "
-                          "x8=0x%lx sp=0x%lx\n",
-                          (unsigned long)g_trap_regs[0],
-                          (unsigned long)g_trap_regs[1],
-                          (unsigned long)g_trap_regs[2],
-                          (unsigned long)g_trap_regs[3],
-                          (unsigned long)g_trap_regs[4],
-                          (unsigned long)g_trap_regs[5],
-                          (unsigned long)g_trap_regs[6],
-                          (unsigned long)g_trap_regs[7],
-                          (unsigned long)g_trap_regs[8],
-                          (unsigned long)g_trap_sp);
-                stopped = 1;
-                break;
+                          "jalan: %s berhenti di DT_INIT: sinyal %d, PC "
+                          "di %s, alamat 0x%lx\n",
+                          m->label, g_trap_sig, where_buf, g_trap_addr);
             }
-        }
-        if (!stopped) {
-            exec_line(job, "jalan: %s - %ld/%ld fungsi init selesai bersih\n",
-                      m->label, done_count, total);
+            exec_line(job,
+                      "jalan: register x0=0x%lx x1=0x%lx x2=0x%lx "
+                      "x3=0x%lx x4=0x%lx x5=0x%lx x6=0x%lx x7=0x%lx "
+                      "x8=0x%lx sp=0x%lx\n",
+                      (unsigned long)g_trap_regs[0],
+                      (unsigned long)g_trap_regs[1],
+                      (unsigned long)g_trap_regs[2],
+                      (unsigned long)g_trap_regs[3],
+                      (unsigned long)g_trap_regs[4],
+                      (unsigned long)g_trap_regs[5],
+                      (unsigned long)g_trap_regs[6],
+                      (unsigned long)g_trap_regs[7],
+                      (unsigned long)g_trap_regs[8],
+                      (unsigned long)g_trap_sp);
+            stopped = 1;
         }
     }
     if (!stopped) {
-        exec_line(job, "jalan: semua fungsi init selesai tanpa jebakan\n");
+        exec_line(job, "jalan: kedua DT_INIT selesai tanpa jebakan\n");
     }
     job->done = 1;
     return NULL;
 }
 #endif /* __aarch64__ */
+
+
+/*
+ * S5g: the descriptor fixup — the one loader job S5a–S5f had not done.
+ * Right after each module's .dynamic sits a block of pointers the
+ * module's DT_INIT consumes (it feeds them to __nnmusl_init_dso and
+ * nn::ro::ProtectRelro, and two slots are the init_array begin/end
+ * DT_INIT walks itself). The block holds raw link-time offsets BY
+ * DESIGN and no RELA/JMPREL entry covers any of its slots (verified:
+ * 0 of 28 slots for sdk) — on the console, rtld adds the load base to
+ * them before calling DT_INIT. We are rtld, so we do it here: scan
+ * from the end of .dynamic, skip leading zero slots, then walk the
+ * block adding the base to every value that is a plausible module
+ * offset (0x1000 <= v < span). Zero and small (< 0x1000) fields are
+ * left alone (the block mixes in small integers and tagged pointers
+ * like _DYNAMIC|1, whose pointer part the rule still fixes); the walk
+ * stops at the first value that fits none of these shapes and never
+ * exceeds 64 slots.
+ */
+static long fixup_descriptor(struct link_mod *m) {
+    unsigned long base = (unsigned long)m->base;
+    size_t off = (size_t)m->dyn_end;
+    long fixed = 0;
+    /* The GOT sits between .dynamic and the block: in the raw image
+     * its slots are zero, after the relocation passes they hold
+     * absolute addresses. Skip everything that is not a plausible raw
+     * offset until the block's first field shows up. */
+    int scanned = 0;
+    while (scanned < 256 && off + 8 <= m->span) {
+        uint64_t v = rd64(m->base + off);
+        if (v >= 0x1000 && v < m->span) {
+            break;
+        }
+        off += 8;
+        scanned++;
+    }
+    int walked = 0;
+    while (walked < 64 && off + 8 <= m->span) {
+        uint64_t v = rd64(m->base + off);
+        if (v == 0 || v < 0x1000) {
+            off += 8;
+            walked++;
+            continue;
+        }
+        if (v < m->span) {
+            *(uint64_t *)(m->base + off) = v + base;
+            fixed++;
+            off += 8;
+            walked++;
+            continue;
+        }
+        break;
+    }
+    return fixed;
+}
 
 /* Loads and links the three modules, patches SVC sites, runs the inits. */
 static int nso_exec_dir(const char *dir, char *out, size_t out_len) {
@@ -1214,6 +1252,10 @@ static int nso_exec_dir(const char *dir, char *out, size_t out_len) {
     for (int i = 0; i < 3; i++) {
         sites += patch_svc_sites(&mods[i]);
     }
+    long fixed_per[3];
+    for (int i = 0; i < 3; i++) {
+        fixed_per[i] = fixup_descriptor(&mods[i]);
+    }
     size_t used = strlen(out);
     char *w = out + used;
     size_t cap = out_len - used;
@@ -1222,6 +1264,13 @@ static int nso_exec_dir(const char *dir, char *out, size_t out_len) {
                      sites);
     w += n;
     cap -= (size_t)n;
+    for (int i = 0; i < 3; i++) {
+        n = snprintf(w, cap,
+                     "jalan: deskriptor %s: %ld petunjuk dibetulkan\n",
+                     mods[i].label, fixed_per[i]);
+        w += n;
+        cap -= (size_t)n;
+    }
 #ifdef __aarch64__
     for (int i = 0; i < 3; i++) {
         __builtin___clear_cache(
@@ -1279,12 +1328,11 @@ static int nso_exec_dir(const char *dir, char *out, size_t out_len) {
         const int order[2] = {1, 0};
         for (int oi = 0; oi < 2; oi++) {
             struct link_mod *m = &mods[order[oi]];
-            long total = (m->init != 0 ? 1 : 0) +
-                         (long)(m->init_arraysz / 8);
             n = snprintf(w, cap,
-                         "jalan: %s - %ld fungsi init terdaftar; eksekusi "
-                         "hanya di ARM64\n",
-                         m->label, total);
+                         "jalan: %s - DT_INIT +0x%llx (init_array "
+                         "%llu); eksekusi hanya di ARM64\n",
+                         m->label, (unsigned long long)m->init,
+                         (unsigned long long)(m->init_arraysz / 8));
             w += n;
             cap -= (size_t)n;
         }
