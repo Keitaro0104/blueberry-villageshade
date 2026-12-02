@@ -5,8 +5,10 @@
  * module into memory with final permissions and verifies the bytes from
  * the mapped memory; S5c applies the same-module relocations found via
  * MOD0/.dynamic; S5d loads all three modules together and links each
- * module's imports against the others' exported symbols. Nothing is
- * executed yet. The same file compiles on a
+ * module's imports against the others' exported symbols; S5e then
+ * calls the modules' init functions under a signal trap, with every
+ * SVC instruction patched to a breakpoint first. The same file
+ * compiles on a
  * PC with -DNSO_HOST_TEST for a test harness, so every step is verified
  * against the owner's real dump before it ever ships in the APK.
  */
@@ -15,6 +17,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <stdarg.h>
+#include <time.h>
 
 static uint32_t rd32(const unsigned char *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16)
@@ -31,6 +35,13 @@ static uint64_t rd64(const unsigned char *p) {
 
 static void wr64(unsigned char *p, uint64_t v) {
     for (int i = 0; i < 8; i++) {
+        p[i] = (unsigned char)(v & 0xFF);
+        v >>= 8;
+    }
+}
+
+static void wr32(unsigned char *p, uint32_t v) {
+    for (int i = 0; i < 4; i++) {
         p[i] = (unsigned char)(v & 0xFF);
         v >>= 8;
     }
@@ -597,6 +608,7 @@ struct link_mod {
     struct seg segs[3];
     uint32_t bss_size;
     uint64_t rela, relasz, jmprel, pltrelsz, symtab, strtab;
+    uint64_t init, init_array, init_arraysz;
     long nsyms;
     int loaded;
 };
@@ -734,6 +746,7 @@ static int load_link_mod(const char *dir, struct link_mod *m, char *out,
     size_t dyn_off = (size_t)mod0_off + rd32(mod0 + 4);
     uint64_t hash = 0, gnu_hash = 0;
     m->rela = m->relasz = m->jmprel = m->pltrelsz = m->symtab = m->strtab = 0;
+    m->init = m->init_array = m->init_arraysz = 0;
     for (size_t d = dyn_off; d + 16 <= span; d += 16) {
         int64_t tag = (int64_t)rd64(m->base + d);
         uint64_t val = rd64(m->base + d + 8);
@@ -745,6 +758,9 @@ static int load_link_mod(const char *dir, struct link_mod *m, char *out,
             case 2: m->pltrelsz = val; break;
             case 6: m->symtab = val; break;
             case 5: m->strtab = val; break;
+            case 12: m->init = val; break;
+            case 25: m->init_array = val; break;
+            case 27: m->init_arraysz = val; break;
             case 4: hash = val; break;
             case 0x6ffffef5: gnu_hash = val; break;
             default: break;
@@ -928,6 +944,328 @@ static int nso_link_dir(const char *dir, char *out, size_t out_len) {
     return 0;
 }
 
+
+/*
+ * S5e: the first execution stage. The three modules are loaded and
+ * linked as in S5d, then every SVC instruction in the text segments is
+ * patched to a BRK: on Horizon the SVC id is the instruction immediate,
+ * but on Linux the same instruction would enter the Linux kernel with a
+ * garbage syscall number, so the guest must never execute one raw.
+ * With the patch, reaching a kernel request raises SIGTRAP and we learn
+ * exactly which SVC the game asked for first. The modules' init
+ * functions (DT_INIT, then .init_array, in rtld -> sdk -> main order)
+ * are then called one by one on a dedicated thread, each call trapped:
+ * signals are caught, recorded (signal, PC as module+offset, fault
+ * address, SVC id) and the run stops at the first trap. A watchdog in
+ * the caller abandons (and leaks, deliberately) a run that does not
+ * finish in time. On non-ARM64 hosts only the census runs.
+ */
+#ifdef __aarch64__
+#include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <ucontext.h>
+#include <unistd.h>
+#endif
+
+struct svc_site {
+    unsigned char *addr;
+    uint32_t imm;
+};
+static struct svc_site *g_sites = NULL;
+static size_t g_sites_n = 0, g_sites_cap = 0;
+
+static long patch_svc_sites(struct link_mod *m) {
+    long count = 0;
+    unsigned char *text = m->base + m->segs[0].mem_off;
+    size_t len = m->segs[0].decomp_size;
+    for (size_t o = 0; o + 4 <= len; o += 4) {
+        uint32_t insn = rd32(text + o);
+        if ((insn & 0xFFE0001Fu) == 0xD4000001u) {
+            if (g_sites_n == g_sites_cap) {
+                size_t ncap = g_sites_cap ? g_sites_cap * 2 : 1024;
+                struct svc_site *ns = (struct svc_site *)realloc(
+                        g_sites, ncap * sizeof(struct svc_site));
+                if (ns == NULL) {
+                    return count;
+                }
+                g_sites = ns;
+                g_sites_cap = ncap;
+            }
+            g_sites[g_sites_n].addr = text + o;
+            g_sites[g_sites_n].imm = (insn >> 5) & 0xFFFF;
+            g_sites_n++;
+            wr32(text + o, 0xD4200000u); /* BRK #0 */
+            count++;
+        }
+    }
+    return count;
+}
+
+#ifdef __aarch64__
+static sigjmp_buf g_jmp;
+static volatile int g_trap_set = 0;
+static volatile int g_trap_sig = 0;
+static volatile unsigned long g_trap_pc = 0;
+static volatile unsigned long g_trap_addr = 0;
+
+static void trap_handler(int sig, siginfo_t *info, void *uctx) {
+    ucontext_t *uc = (ucontext_t *)uctx;
+    g_trap_sig = sig;
+    g_trap_pc = (unsigned long)uc->uc_mcontext.pc;
+    g_trap_addr = (unsigned long)info->si_addr;
+    g_trap_set = 1;
+    siglongjmp(g_jmp, 1);
+}
+
+struct exec_job {
+    struct link_mod *mods;
+    char *out;
+    size_t cap;
+    volatile int done;
+    volatile int abandoned;
+};
+
+static void exec_line(struct exec_job *job, const char *fmt, ...) {
+    if (job->abandoned) {
+        return;
+    }
+    size_t used = strlen(job->out);
+    if (used >= job->cap) {
+        return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(job->out + used, job->cap - used, fmt, ap);
+    va_end(ap);
+}
+
+static const char *module_of(struct link_mod *mods, unsigned long pc,
+                             unsigned long *off_out) {
+    for (int i = 0; i < 3; i++) {
+        unsigned long b = (unsigned long)mods[i].base;
+        if (pc >= b && pc < b + mods[i].span) {
+            *off_out = pc - b;
+            return mods[i].label;
+        }
+    }
+    return NULL;
+}
+
+static void *exec_thread_main(void *arg) {
+    struct exec_job *job = (struct exec_job *)arg;
+    struct link_mod *mods = job->mods;
+    static unsigned char altstack_mem[65536];
+    stack_t ss;
+    ss.ss_sp = altstack_mem;
+    ss.ss_size = sizeof(altstack_mem);
+    ss.ss_flags = 0;
+    sigaltstack(&ss, NULL);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = trap_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    const int sigs[5] = {SIGSEGV, SIGILL, SIGTRAP, SIGBUS, SIGABRT};
+    for (int i = 0; i < 5; i++) {
+        sigaction(sigs[i], &sa, NULL);
+    }
+    const int order[3] = {2, 1, 0}; /* rtld, sdk, main */
+    int stopped = 0;
+    for (int oi = 0; oi < 3 && !stopped; oi++) {
+        struct link_mod *m = &mods[order[oi]];
+        long total = (m->init != 0 ? 1 : 0) +
+                     (long)(m->init_arraysz / 8);
+        long done_count = 0;
+        for (long idx = -1; idx < (long)(m->init_arraysz / 8); idx++) {
+            unsigned long addr;
+            if (idx < 0) {
+                if (m->init == 0) {
+                    continue;
+                }
+                addr = (unsigned long)m->base + (unsigned long)m->init;
+            } else {
+                uint64_t raw = rd64(m->base + m->init_array +
+                                    (size_t)idx * 8);
+                unsigned long b = (unsigned long)m->base;
+                addr = (raw >= b && raw < b + m->span)
+                               ? (unsigned long)raw
+                               : b + (unsigned long)raw;
+            }
+            g_trap_set = 0;
+            if (sigsetjmp(g_jmp, 1) == 0) {
+                void (*fn)(void) = (void (*)(void))addr;
+                fn();
+                done_count++;
+            } else {
+                unsigned long pc = g_trap_pc;
+                unsigned long off = 0;
+                const char *where = module_of(mods, pc, &off);
+                char where_buf[64];
+                if (where != NULL) {
+                    snprintf(where_buf, sizeof(where_buf), "%s+0x%lx",
+                             where, off);
+                } else {
+                    snprintf(where_buf, sizeof(where_buf), "0x%lx", pc);
+                }
+                if (g_trap_sig == SIGTRAP) {
+                    long imm = -1;
+                    for (size_t s = 0; s < g_sites_n; s++) {
+                        if ((unsigned long)g_sites[s].addr == pc) {
+                            imm = (long)g_sites[s].imm;
+                            break;
+                        }
+                    }
+                    if (imm >= 0) {
+                        exec_line(job,
+                                  "jalan: %s berhenti di fungsi init "
+                                  "ke-%ld/%ld: SVC #0x%02lx di %s\n",
+                                  m->label, done_count + 1, total, imm,
+                                  where_buf);
+                    } else {
+                        exec_line(job,
+                                  "jalan: %s berhenti di fungsi init "
+                                  "ke-%ld/%ld: BRK di %s\n",
+                                  m->label, done_count + 1, total,
+                                  where_buf);
+                    }
+                } else {
+                    exec_line(job,
+                              "jalan: %s berhenti di fungsi init "
+                              "ke-%ld/%ld: sinyal %d, PC di %s, alamat "
+                              "0x%lx\n",
+                              m->label, done_count + 1, total,
+                              g_trap_sig, where_buf, g_trap_addr);
+                }
+                stopped = 1;
+                break;
+            }
+        }
+        if (!stopped) {
+            exec_line(job, "jalan: %s - %ld/%ld fungsi init selesai bersih\n",
+                      m->label, done_count, total);
+        }
+    }
+    if (!stopped) {
+        exec_line(job, "jalan: semua fungsi init selesai tanpa jebakan\n");
+    }
+    job->done = 1;
+    return NULL;
+}
+#endif /* __aarch64__ */
+
+/* Loads and links the three modules, patches SVC sites, runs the inits. */
+static int nso_exec_dir(const char *dir, char *out, size_t out_len) {
+    out[0] = 0;
+    struct link_mod mods[3];
+    const char *labels[3] = {"main", "sdk", "rtld"};
+    memset(mods, 0, sizeof(mods));
+    for (int i = 0; i < 3; i++) {
+        mods[i].label = labels[i];
+        if (load_link_mod(dir, &mods[i], out, out_len) != 0) {
+            for (int j = 0; j < 3; j++) {
+                if (mods[j].loaded) munmap(mods[j].base, mods[j].aligned_span);
+            }
+            return -1;
+        }
+    }
+    for (int i = 0; i < 3; i++) {
+        link_apply_local(&mods[i]);
+    }
+    {
+        long linked = 0, unresolved = 0;
+        char examples[3][192];
+        int n_examples = 0;
+        for (int i = 0; i < 3; i++) {
+            long l = 0, u = 0;
+            link_apply_cross(&mods[i], mods, &l, &u, examples, &n_examples);
+            linked += l;
+            unresolved += u;
+        }
+        (void)linked;
+        (void)unresolved;
+    }
+    long sites = 0;
+    for (int i = 0; i < 3; i++) {
+        sites += patch_svc_sites(&mods[i]);
+    }
+    size_t used = strlen(out);
+    char *w = out + used;
+    size_t cap = out_len - used;
+    int n = snprintf(w, cap,
+                     "jalan: %ld titik SVC dipasangi jebakan di 3 modul\n",
+                     sites);
+    w += n;
+    cap -= (size_t)n;
+#ifdef __aarch64__
+    for (int i = 0; i < 3; i++) {
+        __builtin___clear_cache(
+                (char *)(mods[i].base + mods[i].segs[0].mem_off),
+                (char *)(mods[i].base + mods[i].segs[0].mem_off +
+                         mods[i].segs[0].decomp_size));
+        link_set_perms(&mods[i]);
+    }
+    struct exec_job job;
+    job.mods = mods;
+    job.out = out;
+    job.cap = out_len;
+    job.done = 0;
+    job.abandoned = 0;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 32 * 1024 * 1024);
+    pthread_t th;
+    if (pthread_create(&th, &attr, exec_thread_main, &job) != 0) {
+        snprintf(w, cap, "jalan: thread eksekusi gagal dibuat\n");
+        for (int i = 0; i < 3; i++) {
+            munmap(mods[i].base, mods[i].aligned_span);
+        }
+        return -1;
+    }
+    pthread_attr_destroy(&attr);
+    int waited = 0;
+    while (!job.done && waited < 200) {
+        struct timespec ts;
+        ts.tv_sec = 0;
+        ts.tv_nsec = 100 * 1000 * 1000;
+        nanosleep(&ts, NULL);
+        waited++;
+    }
+    if (!job.done) {
+        job.abandoned = 1;
+        used = strlen(out);
+        snprintf(out + used, out_len - used,
+                 "jalan: waktu habis (20 detik) - thread ditinggalkan, "
+                 "peta tidak dilepas\n");
+        pthread_detach(th);
+        return 0; /* mappings deliberately leaked */
+    }
+    pthread_join(th, NULL);
+    for (int i = 0; i < 3; i++) {
+        munmap(mods[i].base, mods[i].aligned_span);
+    }
+#else
+    {
+        const int order[3] = {2, 1, 0};
+        for (int oi = 0; oi < 3; oi++) {
+            struct link_mod *m = &mods[order[oi]];
+            long total = (m->init != 0 ? 1 : 0) +
+                         (long)(m->init_arraysz / 8);
+            n = snprintf(w, cap,
+                         "jalan: %s - %ld fungsi init terdaftar; eksekusi "
+                         "hanya di ARM64\n",
+                         m->label, total);
+            w += n;
+            cap -= (size_t)n;
+        }
+    }
+    for (int i = 0; i < 3; i++) {
+        munmap(mods[i].base, mods[i].aligned_span);
+    }
+#endif
+    return 0;
+}
+
 #ifdef NSO_HOST_TEST
 int main(int argc, char **argv) {
     if (argc < 2) {
@@ -942,6 +1280,8 @@ int main(int argc, char **argv) {
     nso_reloc_dir(argv[1], report, sizeof(report));
     fputs(report, stdout);
     nso_link_dir(argv[1], report, sizeof(report));
+    fputs(report, stdout);
+    nso_exec_dir(argv[1], report, sizeof(report));
     fputs(report, stdout);
     return 0;
 }
@@ -988,6 +1328,17 @@ Java_io_github_keitaro0104_village_GameActivity_nativeLinkNso(
     const char *path = (*env)->GetStringUTFChars(env, dir, NULL);
     static char report[8192];
     nso_link_dir(path, report, sizeof(report));
+    (*env)->ReleaseStringUTFChars(env, dir, path);
+    return (*env)->NewStringUTF(env, report);
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_keitaro0104_village_GameActivity_nativeExecNso(
+        JNIEnv *env, jclass clazz, jstring dir) {
+    (void)clazz;
+    const char *path = (*env)->GetStringUTFChars(env, dir, NULL);
+    static char report[8192];
+    nso_exec_dir(path, report, sizeof(report));
     (*env)->ReleaseStringUTFChars(env, dir, path);
     return (*env)->NewStringUTF(env, report);
 }
