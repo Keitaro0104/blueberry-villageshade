@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S5g — descriptor fixup, DT_INIT only
+## Status: S5h — mini-kernel answers its first SVC
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -94,13 +94,23 @@ and will verify its exact build ID before anything runs.
   from the module's descriptor block — the block of pointers right
   after .dynamic that no relocation covers (verified 0 of 28 slots);
   fixing it up is the loader's job.
-- **S5g** — this code: the descriptor fixup (scan from the end of
-  .dynamic, past the GOT, and add the load base to every raw pointer
-  in the block: main 36, sdk 27, rtld 7 slots on this dump), and the
+- **S5g** — the descriptor fixup (scan from the end of .dynamic,
+  past the GOT, and add the load base to every raw pointer in the
+  block: main 36, sdk 27, rtld 7 slots on this dump), and the
   execution now calls DT_INIT only, sdk then main — DT_INIT runs the
-  module's own init_array, as rtld does on the console.
-- **S5h+** — the mini-kernel that answers the trapped requests, HLE
-  services, and NVN over Vulkan.
+  module's own init_array, as rtld does on the console. Phone test
+  passed 2026-12-02: DT_INIT got past ProtectRelro and stopped at
+  the first real kernel request, SVC #0x02 (SetMemoryPermission,
+  asking to make the RELRO region read-only).
+- **S5h** — this code: the trap becomes resumable for SVCs the
+  mini-kernel knows. SVC #0x02 is answered with the host mprotect on
+  the guest's own mapping (Horizon perm bits 1/2/4 map to
+  read/write/execute), the result goes in x0, the PC steps over the
+  BRK and the guest continues. Unknown SVCs and real faults still
+  stop the run with the register report, and a summary line counts
+  how often each SVC was answered.
+- **S5i+** — more SVCs as the logs name them, HLE services, and NVN
+  over Vulkan.
 
 ## Build
 

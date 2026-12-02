@@ -1016,9 +1016,44 @@ static volatile unsigned long g_trap_pc = 0;
 static volatile unsigned long g_trap_addr = 0;
 static volatile unsigned long g_trap_regs[9];
 static volatile unsigned long g_trap_sp = 0;
+/* S5h: the mini-kernel's answered-SVC counters, indexed by SVC id. */
+static volatile long g_svc_answered[256];
 
 static void trap_handler(int sig, siginfo_t *info, void *uctx) {
     ucontext_t *uc = (ucontext_t *)uctx;
+    if (sig == SIGTRAP) {
+        unsigned long pc = (unsigned long)uc->uc_mcontext.pc;
+        for (size_t s = 0; s < g_sites_n; s++) {
+            if ((unsigned long)g_sites[s].addr != pc) {
+                continue;
+            }
+            if (g_sites[s].imm == 0x02) {
+                /* svcSetMemoryPermission(addr, size, perm); the
+                 * Horizon perm bits are 1=read, 2=write, 4=execute.
+                 * Answer it with the host mprotect on the guest's own
+                 * mapping, report success in x0, step over the BRK
+                 * and resume the guest where it stopped. */
+                unsigned long a =
+                        (unsigned long)uc->uc_mcontext.regs[0];
+                unsigned long sz =
+                        (unsigned long)uc->uc_mcontext.regs[1];
+                unsigned long pm =
+                        (unsigned long)uc->uc_mcontext.regs[2];
+                int prot = 0;
+                if (pm & 1) { prot |= PROT_READ; }
+                if (pm & 2) { prot |= PROT_WRITE; }
+                if (pm & 4) { prot |= PROT_EXEC; }
+                if (sz == 0 ||
+                    mprotect((void *)a, (size_t)sz, prot) == 0) {
+                    uc->uc_mcontext.regs[0] = 0;
+                    uc->uc_mcontext.pc = pc + 4;
+                    g_svc_answered[0x02]++;
+                    return;
+                }
+            }
+            break;
+        }
+    }
     g_trap_sig = sig;
     g_trap_pc = (unsigned long)uc->uc_mcontext.pc;
     g_trap_addr = (unsigned long)info->si_addr;
@@ -1152,6 +1187,14 @@ static void *exec_thread_main(void *arg) {
                       (unsigned long)g_trap_regs[8],
                       (unsigned long)g_trap_sp);
             stopped = 1;
+        }
+    }
+    for (int id = 0; id < 256; id++) {
+        if (g_svc_answered[id] > 0) {
+            exec_line(job,
+                      "jalan: kernel mini: SVC #0x%02x dijawab %ld "
+                      "kali\n",
+                      id, (long)g_svc_answered[id]);
         }
     }
     if (!stopped) {
