@@ -46,6 +46,9 @@ public class GameActivity extends Activity {
     /** Implemented in cpp/nso_inspect.c: maps the NSO segments into memory. */
     private static native String nativeMapNso(String exefsDir);
 
+    /** Implemented in cpp/nso_inspect.c: applies same-module relocations. */
+    private static native String nativeRelocateNso(String exefsDir);
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -140,9 +143,23 @@ public class GameActivity extends Activity {
             text.append("peta: library village_runtime gagal dimuat\n");
         }
 
-        text.append("\nRuntime beneran belum ada - ini anak tangga S5b ")
-                .append("(segmen dipetakan, belum dieksekusi).\nBerikutnya: ")
-                .append("relokasi.");
+        text.append("\nRelokasi (S5c):\n");
+        if (NATIVE_READY) {
+            try {
+                String relocReport = nativeRelocateNso(
+                        new File(dir, "exefs").getAbsolutePath());
+                text.append(relocReport);
+            } catch (Throwable e) {
+                text.append("relokasi: panggilan gagal - ")
+                        .append(e.getMessage()).append('\n');
+            }
+        } else {
+            text.append("relokasi: library village_runtime gagal dimuat\n");
+        }
+
+        text.append("\nRuntime beneran belum ada - ini anak tangga S5c ")
+                .append("(segmen dipetakan + direlokasi, belum dieksekusi).\nBerikutnya: ")
+                .append("penautan simbol antar-modul.");
 
         writeLog(dir, text.toString());
 

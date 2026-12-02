@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S5b — mapping the segments into memory
+## Status: S5c — relocating the modules
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -53,13 +53,22 @@ and will verify its exact build ID before anything runs.
   NSOs from native code, parses the NSO0 header and decompresses every
   segment (LZ4), reporting sizes and FNV-1a hashes into the diagnostics.
   The decoder is host-tested against the owner's dump before shipping.
-- **S5b** — this code: the native layer also maps each module into
-  memory the way a loader lays it out — reserve the span, copy the
-  decompressed segments to their memory offsets, set final permissions
-  (text RX, rodata R, data+bss RW), verify the bytes from the mapped
-  memory itself, then release the mapping. Nothing is executed yet.
-- **S5c+** — relocations, then the kernel/SVC subset, HLE services, and
-  NVN over Vulkan.
+- **S5b** — the native layer also maps each module into memory the way a
+  loader lays it out — reserve the span, copy the decompressed segments
+  to their memory offsets, set final permissions (text RX, rodata R,
+  data+bss RW), verify the bytes from the mapped memory itself, then
+  release the mapping. Nothing is executed yet. Phone test passed
+  2026-12-02, PR #5 merged.
+- **S5c** — this code: after mapping, the native layer applies the
+  relocations whose symbols are defined inside the same module
+  (MOD0 → .dynamic → RELA/JMPREL tables; slot = base + st_value +
+  addend for ABS64/GLOB_DAT/JUMP_SLOT) and verifies every patched slot.
+  Imports from other modules are counted and deferred: on this dump sdk
+  is nearly self-contained (19017 applied, 10 deferred) while main
+  defers all 624 of its entries to sdk — cross-module symbol linking is
+  the next rung.
+- **S5d+** — cross-module linking, then the kernel/SVC subset, HLE
+  services, and NVN over Vulkan.
 
 ## Build
 
