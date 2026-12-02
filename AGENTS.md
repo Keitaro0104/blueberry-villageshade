@@ -71,4 +71,11 @@ exactly what happened between build-1 and build-6.
   reporting sizes + FNV-1a hashes; the same C file builds on a PC with
   -DNSO_HOST_TEST and was verified bit-exact against the owner's dump
   (main text FNV b7c745f5ddd88ced) before shipping. NDK builds happen in
-  CI; the APK now carries lib/arm64-v8a/libvillage_runtime.so.
+  CI; the APK now carries lib/arm64-v8a/libvillage_runtime.so. Phone test
+  passed 2026-12-02: all nine segment FNVs from the phone identical to
+  the PC run (PR #4, merged).
+- S5b (this code, v0.6.0): the native layer maps each module into memory
+  (reserve span with mmap PROT_NONE, copy segments to their memory
+  offsets, mprotect text RX / rodata R / data+bss RW), verifies FNV from
+  the mapped memory, then unmaps. Host-tested on the PC the same way
+  before shipping. Nothing is executed yet; relocations are next.
