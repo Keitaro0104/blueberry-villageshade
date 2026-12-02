@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+
+    <!-- S1: not required yet so the skeleton installs everywhere.
+         The real runtime (S4+) needs Vulkan 1.1 like RavenXior's apps. -->
+    <uses-feature
+        android:name="android.hardware.vulkan.version"
+        android:version="4198400"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.gamepad"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+
+    <application
+        android:name=".VillageApp"
+        android:label="Village in the Shade"
+        android:icon="@android:drawable/sym_def_app_icon"
+        android:largeHeap="true"
+        android:isGame="true"
+        android:requestLegacyExternalStorage="true">
+
+        <activity
+            android:name=".Launcher"
+            android:exported="true"
+            android:screenOrientation="sensorLandscape">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".ImportActivity"
+            android:exported="false"
+            android:process=":import"
+            android:screenOrientation="sensorLandscape" />
+
+        <activity
+            android:name=".GameActivity"
+            android:exported="false"
+            android:process=":game"
+            android:screenOrientation="sensorLandscape" />
+
+        <activity
+            android:name=".ControlsEditor"
+            android:exported="false" />
+
+        <activity
+            android:name=".RelaunchActivity"
+            android:exported="false"
+            android:process=":relaunch"
+            android:taskAffinity=""
+            android:excludeFromRecents="true" />
+
+        <provider
+            android:name=".LogProvider"
+            android:authorities="io.github.keitaro0104.village.logprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+    </application>
+</manifest>
