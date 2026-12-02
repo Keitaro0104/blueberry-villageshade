@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S4 — Play + Prepare with a dummy runtime
+## Status: S5a — native NSO inspection (the loader's foundation)
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -42,13 +42,19 @@ and will verify its exact build ID before anything runs.
 - **S2** — done (see above).
 - **S3** — done (see above): exefs folder import + build ID verification.
   The `.nsp`/`.xci` + `prod.keys` importer is a separate later rung.
-- **S4** — this code: Play starts the `:game` process, which runs the
-  one-time Prepare step (exefs inventory fingerprinted into the marker
+- **S4** — done: Play starts the `:game` process, which runs the one-time
+  Prepare step (exefs inventory fingerprinted into the marker
   `spirv/import.txt`; later runs skip it while the files are unchanged),
   reads `config.txt` the way the real runtime will, and shows the session
   diagnostics on screen and in `nx.log`.
-- **S5+** — the real runtime: NSO loader, kernel/SVC subset, HLE services,
-  NVN over Vulkan.
+- **S5a** — this code: the runtime path is RavenXior-style (our own lean
+  single-game runtime; Peanuts/nx2Arm are reading references, not the
+  base). First native step: `cpp/nso_inspect.c` opens the game's real
+  NSOs from native code, parses the NSO0 header and decompresses every
+  segment (LZ4), reporting sizes and FNV-1a hashes into the diagnostics.
+  The decoder is host-tested against the owner's dump before shipping.
+- **S5b+** — map the segments into memory, then the kernel/SVC subset,
+  HLE services, and NVN over Vulkan.
 
 ## Build
 

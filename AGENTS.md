@@ -56,7 +56,19 @@ exactly what happened between build-1 and build-6.
   launcher's top row on the owner's phone) and v0.3.2 makes the import copy
   atomic via a .tmp file (a failed SAF copy had left a 0-byte main).
   No runtime yet; the .nsp/.xci importer is a later rung.
-- S4 (this code, v0.4.0): Play + the one-time Prepare step with a dummy
-  runtime — `Prepare` fingerprints the exefs files into the marker
-  `spirv/import.txt`, and the `:game` process shows session diagnostics
-  (build ID, config.txt values, file inventory) on screen and in `nx.log`.
+- S4 shipped as v0.4.0 (PR #3, merged): Play + the one-time Prepare step
+  with a dummy runtime — `Prepare` fingerprints the exefs files into the
+  marker `spirv/import.txt`, and the `:game` process shows session
+  diagnostics (build ID, config.txt values, file inventory) on screen
+  and in `nx.log`. Phone test passed 2026-12-02 (Prepare runs once, then
+  is skipped while the files are unchanged).
+- S5 direction (owner's decision, 2026-12-02): our own lean single-game
+  runtime in the RavenXior style — the owner reports games through
+  Peanuts run hot on his phone, while RavenXior-style ports run cool;
+  Peanuts/nx2Arm stay reading references only. S5a (this code, v0.5.0):
+  first native layer — `cpp/nso_inspect.c` (JNI from GameActivity) parses
+  the NSO0 header and LZ4-decompresses every segment of main/sdk/rtld,
+  reporting sizes + FNV-1a hashes; the same C file builds on a PC with
+  -DNSO_HOST_TEST and was verified bit-exact against the owner's dump
+  (main text FNV b7c745f5ddd88ced) before shipping. NDK builds happen in
+  CI; the APK now carries lib/arm64-v8a/libvillage_runtime.so.

@@ -17,13 +17,31 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Runs in its own :game process. S4 dummy runtime: there is no real runtime
- * yet, so this activity proves the Play flow end to end the way the real one
- * will run it - rotate nx.log, run the one-time Prepare step when the game
- * files changed, read config.txt, and show the session diagnostics on screen
- * and in nx.log, where the launcher's Export log picks them up.
+ * Runs in its own :game process. There is no real runtime yet, so this
+ * activity proves the Play flow end to end the way the real one will run
+ * it - rotate nx.log, run the one-time Prepare step when the game files
+ * changed, read config.txt, and show the session diagnostics on screen
+ * and in nx.log, where the launcher's Export log picks them up. Since S5a
+ * it also calls the native layer (cpp/nso_inspect.c) that parses and
+ * decompresses the game's NSO files - the loader's foundation.
  */
 public class GameActivity extends Activity {
+
+    private static final boolean NATIVE_READY;
+
+    static {
+        boolean ok;
+        try {
+            System.loadLibrary("village_runtime");
+            ok = true;
+        } catch (Throwable e) {
+            ok = false;
+        }
+        NATIVE_READY = ok;
+    }
+
+    /** Implemented in cpp/nso_inspect.c: parses and decompresses the NSOs. */
+    private static native String nativeInspectNso(String exefsDir);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -41,7 +59,7 @@ public class GameActivity extends Activity {
         } catch (Throwable ignored) {
         }
 
-        text.append("Village in the Shade - sesi game (runtime dummy S4)\n");
+        text.append("Village in the Shade - sesi game (S5a, fondasi native)\n");
         text.append("Waktu: ").append(stamp).append('\n');
         text.append("Launcher: ").append(version).append('\n');
         text.append("Folder data: ").append(dir.getAbsolutePath()).append("\n\n");
@@ -91,8 +109,23 @@ public class GameActivity extends Activity {
                     .append(f.isFile() ? f.length() + " byte" : "tidak ada")
                     .append('\n');
         }
-        text.append("\nRuntime beneran belum ada - ini anak tangga S4 (dummy).\n")
-                .append("S5: runtime asli.");
+        text.append("\nPemeriksaan native (S5a):\n");
+        if (NATIVE_READY) {
+            try {
+                String report = nativeInspectNso(
+                        new File(dir, "exefs").getAbsolutePath());
+                text.append(report);
+            } catch (Throwable e) {
+                text.append("native: panggilan gagal - ")
+                        .append(e.getMessage()).append('\n');
+            }
+        } else {
+            text.append("native: library village_runtime gagal dimuat\n");
+        }
+
+        text.append("\nRuntime beneran belum ada - ini anak tangga S5a ")
+                .append("(fondasi pemuat NSO).\nBerikutnya: memetakan segmen ")
+                .append("ke memori.");
 
         writeLog(dir, text.toString());
 
