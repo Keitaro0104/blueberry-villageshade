@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S5i — mini-kernel answers SVC 0x03 too
+## Status: S5j — init_array contents fixed up too
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -110,11 +110,18 @@ and will verify its exact build ID before anything runs.
   the register report, and a summary line counts how often each SVC
   was answered. Phone test passed 2026-12-03: SVC #0x02 answered
   once, and DT_INIT stopped 8 bytes later at SVC #0x03.
-- **S5i** — this code: SVC #0x03 (SetMemoryAttribute) answered as a
-  no-op success — it is Horizon kernel bookkeeping (the phone test
-  showed mask=value=0x10, PermissionLocked, on the same RELRO
-  region); the host keeps no equivalent state.
-- **S5j+** — more SVCs as the logs name them, HLE services, and NVN
+- **S5i** — SVC #0x03 (SetMemoryAttribute) answered as a no-op
+  success — it is Horizon kernel bookkeeping (the phone test showed
+  mask=value=0x10, PermissionLocked, on the same RELRO region); the
+  host keeps no equivalent state. Phone test passed 2026-12-03:
+  both SVCs answered, ProtectRelro finished, and the run then
+  jumped to 0x5b26d0 — verified as init_array entry 0 of sdk, still
+  a raw offset.
+- **S5j** — this code: the init_array contents get the descriptor
+  treatment — every plausible raw offset in each module's
+  init_array is base-fixed before DT_INIT runs (main 457, sdk 83,
+  rtld 0 entries on this dump).
+- **S5k+** — more SVCs as the logs name them, HLE services, and NVN
   over Vulkan.
 
 ## Build
