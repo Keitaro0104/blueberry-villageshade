@@ -140,13 +140,23 @@ exactly what happened between build-1 and build-6.
   request — SVC #0x02 at sdk+0x17555c, svcSetMemoryPermission with
   x0 page-aligned, x1=0x3d000, x2=1 (Read): ProtectRelro asking to
   make the RELRO region read-only.
-- S5h (this code, v0.12.0): the trap handler becomes the start of
-  the mini-kernel. When a SIGTRAP's PC matches a patched SVC site
-  whose id is implemented, the handler emulates it in place, writes
-  the result to x0, advances the ucontext PC past the BRK and
-  returns, resuming the guest. First implemented SVC: 0x02
+- S5h (v0.12.0, PR #11, merged): the trap handler becomes the start
+  of the mini-kernel. When a SIGTRAP's PC matches a patched SVC
+  site whose id is implemented, the handler emulates it in place,
+  writes the result to x0, advances the ucontext PC past the BRK
+  and returns, resuming the guest. First implemented SVC: 0x02
   SetMemoryPermission -> host mprotect on the guest mapping
   (perm bits 1/2/4 -> PROT_READ/WRITE/EXEC); a failed mprotect
   falls through to the stop-and-report path. Per-id answered
   counters print as "kernel mini" summary lines after the run.
   Anything unimplemented still stops with the register dump.
+  Phone test 2026-12-03: SVC #0x02 answered once; DT_INIT stopped
+  8 bytes later at SVC #0x03 (sdk+0x175564), svcSetMemoryAttribute
+  with the RELRO region (data segment start, size 0x3d000) and
+  mask=value=0x10 (PermissionLocked).
+- S5i (this code, v0.13.0): SVC 0x03 SetMemoryAttribute answered as
+  a no-op success in the same handler branch style — Horizon-side
+  attribute bookkeeping with no host equivalent. Rule for future
+  SVCs: implement only what a phone log names, one SVC per rung,
+  and keep the answer honest (a real host action where one exists,
+  a declared no-op only where the state is purely the kernel's).

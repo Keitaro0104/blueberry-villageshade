@@ -1050,6 +1050,17 @@ static void trap_handler(int sig, siginfo_t *info, void *uctx) {
                     g_svc_answered[0x02]++;
                     return;
                 }
+            } else if (g_sites[s].imm == 0x03) {
+                /* svcSetMemoryAttribute(addr, size, mask, value):
+                 * Horizon kernel bookkeeping (the S5h phone test hit
+                 * it with mask=value=0x10, PermissionLocked, on the
+                 * RELRO region right after SVC 0x02). The host has no
+                 * equivalent state to keep, so the honest answer is
+                 * success with no action. */
+                uc->uc_mcontext.regs[0] = 0;
+                uc->uc_mcontext.pc = pc + 4;
+                g_svc_answered[0x03]++;
+                return;
             }
             break;
         }

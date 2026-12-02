@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S5h — mini-kernel answers its first SVC
+## Status: S5i — mini-kernel answers SVC 0x03 too
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -102,14 +102,19 @@ and will verify its exact build ID before anything runs.
   passed 2026-12-02: DT_INIT got past ProtectRelro and stopped at
   the first real kernel request, SVC #0x02 (SetMemoryPermission,
   asking to make the RELRO region read-only).
-- **S5h** — this code: the trap becomes resumable for SVCs the
-  mini-kernel knows. SVC #0x02 is answered with the host mprotect on
-  the guest's own mapping (Horizon perm bits 1/2/4 map to
-  read/write/execute), the result goes in x0, the PC steps over the
-  BRK and the guest continues. Unknown SVCs and real faults still
-  stop the run with the register report, and a summary line counts
-  how often each SVC was answered.
-- **S5i+** — more SVCs as the logs name them, HLE services, and NVN
+- **S5h** — the trap becomes resumable for SVCs the mini-kernel
+  knows. SVC #0x02 is answered with the host mprotect on the guest's
+  own mapping (Horizon perm bits 1/2/4 map to read/write/execute),
+  the result goes in x0, the PC steps over the BRK and the guest
+  continues. Unknown SVCs and real faults still stop the run with
+  the register report, and a summary line counts how often each SVC
+  was answered. Phone test passed 2026-12-03: SVC #0x02 answered
+  once, and DT_INIT stopped 8 bytes later at SVC #0x03.
+- **S5i** — this code: SVC #0x03 (SetMemoryAttribute) answered as a
+  no-op success — it is Horizon kernel bookkeeping (the phone test
+  showed mask=value=0x10, PermissionLocked, on the same RELRO
+  region); the host keeps no equivalent state.
+- **S5j+** — more SVCs as the logs name them, HLE services, and NVN
   over Vulkan.
 
 ## Build
