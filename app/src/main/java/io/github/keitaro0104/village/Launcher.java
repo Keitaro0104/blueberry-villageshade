@@ -240,10 +240,21 @@ public class Launcher extends Activity {
     private String tabText(String tab) {
         File dir = DataFolder.dir(this);
         switch (tab) {
-            case "Game":
-                return "Status game: " + (hasGame()
-                        ? "exefs/main ditemukan."
-                        : "belum ada game. Pakai tombol Impor game.");
+            case "Game": {
+                File main = new File(DataFolder.dir(this), "exefs/main");
+                if (!main.isFile()) {
+                    return "Status game: belum ada game. Pakai tombol Impor game.";
+                }
+                String id = NsoInfo.buildId(main);
+                if (id == null) {
+                    return "Status game: exefs/main ada, tapi bukan file NSO yang valid.";
+                }
+                return NsoInfo.matchesExpected(id)
+                        ? "Status game: exefs/main ditemukan, build ID cocok (" + id + ")."
+                        : "Status game: exefs/main ditemukan, tapi build ID TIDAK cocok ("
+                                + id + "). Port ini hanya menerima build "
+                                + NsoInfo.EXPECTED_MAIN_BUILD_ID + ".";
+            }
             case "Kontrol":
                 return "Tab Kontrol: pemetaan gamepad. Editor tata letak tombol ada di "
                         + "tombol Editor kontrol di atas.";
@@ -278,6 +289,17 @@ public class Launcher extends Activity {
                     .setMessage("Folder data belum berisi exefs/main. Impor game dulu, "
                             + "atau salin folder exefs ke folder data:\n"
                             + DataFolder.dir(this).getAbsolutePath())
+                    .setPositiveButton("OK", null)
+                    .show();
+            return;
+        }
+        String id = NsoInfo.buildId(new File(DataFolder.dir(this), "exefs/main"));
+        if (!NsoInfo.matchesExpected(id)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Build tidak didukung")
+                    .setMessage("exefs/main ini build-nya " + id + ", sedangkan port ini "
+                            + "hanya menerima build " + NsoInfo.EXPECTED_MAIN_BUILD_ID
+                            + " (Village in the Shade, title 0100254027E50000).")
                     .setPositiveButton("OK", null)
                     .show();
             return;
