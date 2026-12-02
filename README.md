@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S5d — linking the modules together
+## Status: S5e — first execution stage
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -64,17 +64,26 @@ and will verify its exact build ID before anything runs.
   RELA/JMPREL tables; slot = base + st_value + addend for
   ABS64/GLOB_DAT/JUMP_SLOT) and verifies every patched slot. Phone test
   passed 2026-12-02, PR #6 merged.
-- **S5d** — this code: all three modules are mapped at the same time
-  and every deferred import is resolved by name against the defined
-  dynamic symbols of all loaded modules (23724 symbols). Verified on
-  the owner's dump: sdk links its remaining 10 imports, rtld its 2,
-  and main links 213 of 624. The other 411 are almost all Nmpl
-  framework symbols that no module's dynamic table defines — main's
-  DT_NEEDED records them as build-time .nrs import libraries
-  (NmplDLL.nrs, lz4.nrs, with the developer's own C:/ paths) — they are
-  reported as unresolved, never faked.
-- **S5e+** — the first execution stage, then the kernel/SVC subset,
-  HLE services, and NVN over Vulkan.
+- **S5d** — all three modules are mapped at the same time and every
+  deferred import is resolved by name against the defined dynamic
+  symbols of all loaded modules (23724 symbols). Verified on the
+  owner's dump: sdk links its remaining 10 imports, rtld its 2, and
+  main links 213 of 624. The other 411 are almost all Nmpl framework
+  symbols that no module's dynamic table defines — main's DT_NEEDED
+  records them as build-time .nrs import libraries (NmplDLL.nrs,
+  lz4.nrs, with the developer's own C:/ paths) — they are reported as
+  unresolved, never faked. Phone test passed 2026-12-02, PR #7 merged.
+- **S5e** — this code: the first execution stage. Every SVC
+  instruction in the text segments (64 sites on this dump) is patched
+  to a BRK so a guest kernel request can never enter the Linux kernel
+  with a garbage syscall number; reaching one raises a trap that
+  reports the SVC id. The modules' init functions (DT_INIT +
+  .init_array: rtld 1, sdk 84, main 458) are then called in dependency
+  order on a dedicated thread, each call trapped — the run stops at
+  the first trap and reports where and why. A 20-second watchdog
+  abandons a stuck run without unmapping under it.
+- **S5f+** — the mini-kernel that answers the trapped requests, HLE
+  services, and NVN over Vulkan.
 
 ## Build
 
