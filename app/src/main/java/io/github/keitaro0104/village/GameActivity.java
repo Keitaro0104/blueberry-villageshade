@@ -43,6 +43,9 @@ public class GameActivity extends Activity {
     /** Implemented in cpp/nso_inspect.c: parses and decompresses the NSOs. */
     private static native String nativeInspectNso(String exefsDir);
 
+    /** Implemented in cpp/nso_inspect.c: maps the NSO segments into memory. */
+    private static native String nativeMapNso(String exefsDir);
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -59,7 +62,7 @@ public class GameActivity extends Activity {
         } catch (Throwable ignored) {
         }
 
-        text.append("Village in the Shade - sesi game (S5a, fondasi native)\n");
+        text.append("Village in the Shade - sesi game (S5b, pemetaan memori)\n");
         text.append("Waktu: ").append(stamp).append('\n');
         text.append("Launcher: ").append(version).append('\n');
         text.append("Folder data: ").append(dir.getAbsolutePath()).append("\n\n");
@@ -123,9 +126,23 @@ public class GameActivity extends Activity {
             text.append("native: library village_runtime gagal dimuat\n");
         }
 
-        text.append("\nRuntime beneran belum ada - ini anak tangga S5a ")
-                .append("(fondasi pemuat NSO).\nBerikutnya: memetakan segmen ")
-                .append("ke memori.");
+        text.append("\nPemetaan memori (S5b):\n");
+        if (NATIVE_READY) {
+            try {
+                String mapReport = nativeMapNso(
+                        new File(dir, "exefs").getAbsolutePath());
+                text.append(mapReport);
+            } catch (Throwable e) {
+                text.append("peta: panggilan gagal - ")
+                        .append(e.getMessage()).append('\n');
+            }
+        } else {
+            text.append("peta: library village_runtime gagal dimuat\n");
+        }
+
+        text.append("\nRuntime beneran belum ada - ini anak tangga S5b ")
+                .append("(segmen dipetakan, belum dieksekusi).\nBerikutnya: ")
+                .append("relokasi.");
 
         writeLog(dir, text.toString());
 
