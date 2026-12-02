@@ -1,22 +1,27 @@
 package io.github.keitaro0104.village;
 
 import android.app.Activity;
+import android.content.pm.PackageInfo;
 import android.graphics.Color;
 import android.os.Bundle;
-import android.view.Gravity;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.File;
 import java.io.FileWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
 /**
- * Runs in its own :game process. S1/S4 placeholder: there is no runtime yet,
- * so this screen only proves the process split works and starts the nx.log
- * rotation the real runtime will keep using (nx.log for this run, the run
- * before it kept as nx.log.prev).
+ * Runs in its own :game process. S4 dummy runtime: there is no real runtime
+ * yet, so this activity proves the Play flow end to end the way the real one
+ * will run it - rotate nx.log, run the one-time Prepare step when the game
+ * files changed, read config.txt, and show the session diagnostics on screen
+ * and in nx.log, where the launcher's Export log picks them up.
  */
 public class GameActivity extends Activity {
 
@@ -25,30 +30,101 @@ public class GameActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         File dir = DataFolder.dir(this);
+        StringBuilder text = new StringBuilder();
+        String stamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                .format(new Date());
+
+        String version = "?";
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            version = pi.versionName + " (" + pi.versionCode + ")";
+        } catch (Throwable ignored) {
+        }
+
+        text.append("Village in the Shade - sesi game (runtime dummy S4)\n");
+        text.append("Waktu: ").append(stamp).append('\n');
+        text.append("Launcher: ").append(version).append('\n');
+        text.append("Folder data: ").append(dir.getAbsolutePath()).append("\n\n");
+
+        File main = new File(dir, "exefs/main");
+        String id = NsoInfo.buildId(main);
+        text.append("Build ID main: ").append(id == null ? "(tidak terbaca)" : id)
+                .append('\n');
+        text.append("Status build: ")
+                .append(id != null && NsoInfo.matchesExpected(id)
+                        ? "COCOK - kunci Play lolos" : "TIDAK COCOK")
+                .append("\n\n");
+
+        if (Prepare.needsPrepare(dir)) {
+            text.append("Prepare: diperlukan - menjalankan persiapan...\n");
+            try {
+                Prepare.run(dir, text);
+                text.append("Prepare: selesai, penanda ditulis ke ")
+                        .append("spirv/import.txt\n\n");
+            } catch (Throwable e) {
+                text.append("Prepare: GAGAL - ").append(e.getMessage()).append("\n\n");
+            }
+        } else {
+            text.append("Prepare: sudah siap - penanda cocok dengan file game ")
+                    .append("saat ini, langkah ini dilewati.\n\n");
+        }
+
+        text.append("config.txt yang dibaca runtime:\n");
+        File configFile = new File(dir, "config.txt");
+        try {
+            List<String> lines = Files.readAllLines(configFile.toPath(),
+                    StandardCharsets.UTF_8);
+            for (String line : lines) {
+                if (!line.isEmpty() && !line.startsWith("#")) {
+                    text.append("  ").append(line).append('\n');
+                }
+            }
+        } catch (Throwable e) {
+            text.append("  (tidak ada - runtime akan pakai nilai bawaan)\n");
+        }
+        text.append('\n');
+
+        text.append("File exefs:\n");
+        for (String name : Prepare.FILES) {
+            File f = new File(dir, "exefs/" + name);
+            text.append("  ").append(name).append(" - ")
+                    .append(f.isFile() ? f.length() + " byte" : "tidak ada")
+                    .append('\n');
+        }
+        text.append("\nRuntime beneran belum ada - ini anak tangga S4 (dummy).\n")
+                .append("S5: runtime asli.");
+
+        writeLog(dir, text.toString());
+
+        TextView view = new TextView(this);
+        view.setText(text.toString());
+        view.setTextColor(Color.WHITE);
+        view.setTextSize(15);
+        view.setPadding(32, 32, 32, 32);
+        view.setBackgroundColor(Color.BLACK);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Color.BLACK);
+        scroll.addView(view);
+        setContentView(scroll);
+    }
+
+    /** Rotates nx.log to nx.log.prev, then writes this session's text. */
+    private void writeLog(File dir, String text) {
         File log = new File(dir, "nx.log");
         File prev = new File(dir, "nx.log.prev");
         try {
             if (log.isFile()) {
-                if (prev.exists()) prev.delete();
+                if (prev.exists()) {
+                    prev.delete();
+                }
                 log.renameTo(prev);
             }
-            String stamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-                    .format(new Date());
             try (FileWriter w = new FileWriter(log)) {
-                w.write("nx.log started " + stamp
-                        + " (GameActivity kerangka, belum ada runtime)\n");
+                w.write(text);
+                w.write('\n');
             }
         } catch (Throwable ignored) {
             // logging must never block the screen
         }
-
-        TextView text = new TextView(this);
-        text.setText("Proses :game jalan.\n\nRuntime beneran belum ada — anak tangga S4/S5.\n"
-                + "nx.log sesi ini sudah ditulis ke folder data.");
-        text.setTextColor(Color.WHITE);
-        text.setTextSize(18);
-        text.setGravity(Gravity.CENTER);
-        text.setBackgroundColor(Color.BLACK);
-        setContentView(text);
     }
 }

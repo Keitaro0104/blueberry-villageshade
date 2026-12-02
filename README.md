@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S3 — exefs import + build ID verification
+## Status: S4 — Play + Prepare with a dummy runtime
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -42,8 +42,11 @@ and will verify its exact build ID before anything runs.
 - **S2** — done (see above).
 - **S3** — done (see above): exefs folder import + build ID verification.
   The `.nsp`/`.xci` + `prod.keys` importer is a separate later rung.
-- **S4** — Play + one-time Prepare step with a dummy runtime that draws a
-  diagnostic screen and writes `nx.log`.
+- **S4** — this code: Play starts the `:game` process, which runs the
+  one-time Prepare step (exefs inventory fingerprinted into the marker
+  `spirv/import.txt`; later runs skip it while the files are unchanged),
+  reads `config.txt` the way the real runtime will, and shows the session
+  diagnostics on screen and in `nx.log`.
 - **S5+** — the real runtime: NSO loader, kernel/SVC subset, HLE services,
   NVN over Vulkan.
 
