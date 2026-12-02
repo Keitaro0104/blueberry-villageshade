@@ -84,23 +84,32 @@ public class ImportActivity extends Activity {
     }
 
     private void refreshStatus() {
+        status.setText(verdict());
+    }
+
+    private String verdict() {
         File main = new File(exefsDir(), "main");
         if (!main.isFile()) {
-            status.setText("\nStatus: belum ada exefs/main di folder data.\nFolder data: "
-                    + DataFolder.dir(this).getAbsolutePath());
-            return;
+            return "\nStatus: belum ada exefs/main di folder data.\nFolder data: "
+                    + DataFolder.dir(this).getAbsolutePath();
+        }
+        if (main.length() == 0) {
+            return "\nStatus: exefs/main ada, tapi ukurannya 0 byte — itu sisa salinan "
+                    + "yang gagal, bukan file game. Impor ulang; salinan yang gagal "
+                    + "tidak lagi menimpa file yang ada mulai versi ini.";
         }
         String id = NsoInfo.buildId(main);
         if (id == null) {
-            status.setText("\nStatus: exefs/main ada, tapi bukan file NSO yang valid.");
-        } else if (NsoInfo.matchesExpected(id)) {
-            status.setText("\nStatus: exefs/main ditemukan dan build ID COCOK.\nBuild ID: "
-                    + id + "\nGame siap untuk anak tangga berikutnya (Play + Prepare).");
-        } else {
-            status.setText("\nStatus: exefs/main ditemukan, tapi build ID TIDAK cocok.\n"
-                    + "Terbaca: " + id + "\nDiterima: " + NsoInfo.EXPECTED_MAIN_BUILD_ID
-                    + "\nPort ini dikunci ke satu build persis, jadi file ini ditolak.");
+            return "\nStatus: exefs/main ada (" + main.length()
+                    + " byte), tapi bukan file NSO yang valid.";
         }
+        if (NsoInfo.matchesExpected(id)) {
+            return "\nStatus: exefs/main ditemukan dan build ID COCOK.\nBuild ID: "
+                    + id + "\nGame siap untuk anak tangga berikutnya (Play + Prepare).";
+        }
+        return "\nStatus: exefs/main ditemukan, tapi build ID TIDAK cocok.\n"
+                + "Terbaca: " + id + "\nDiterima: " + NsoInfo.EXPECTED_MAIN_BUILD_ID
+                + "\nPort ini dikunci ke satu build persis, jadi file ini ditolak.";
     }
 
     @Override
@@ -139,39 +148,31 @@ public class ImportActivity extends Activity {
                         if (!isExefsFile(name)) continue;
                         Uri docUri = android.provider.DocumentsContract
                                 .buildDocumentUriUsingTree(treeUri, docId);
-                        if (copyStream(docUri, new File(exefsDir(), name))) {
+                        if (copyOneFile(docUri, new File(exefsDir(), name), report)) {
                             copied++;
-                            report.append("tersalin: ").append(name).append('\n');
                         }
                     }
                 }
                 if (copied == 0) {
-                    report.append("Tidak ada file exefs (main/sdk/rtld/main.npdm) ")
-                            .append("di folder itu. Pilih folder exefs-nya langsung, ")
-                            .append("bukan folder di atasnya.");
+                    report.append("Tidak ada file exefs (main/sdk/rtld/main.npdm) yang "
+                            + "berhasil disalin dari folder itu. Pilih folder exefs-nya "
+                            + "langsung, bukan folder di atasnya.");
                 }
             } catch (Throwable e) {
                 report.append("Gagal membaca folder: ").append(e.getMessage());
             }
             String text = report.toString();
-            runOnUiThread(() -> {
-                status.setText("\n" + text);
-                refreshStatus();
-            });
+            runOnUiThread(() -> status.setText("\n" + text + verdict()));
         }).start();
     }
 
     private void copyOne(Uri uri, String targetName) {
         status.setText("\nMenyalin file main...");
         new Thread(() -> {
-            boolean ok = copyStream(uri, new File(exefsDir(), targetName));
-            runOnUiThread(() -> {
-                if (!ok) {
-                    status.setText("\nGagal menyalin file main.");
-                } else {
-                    refreshStatus();
-                }
-            });
+            StringBuilder report = new StringBuilder();
+            copyOneFile(uri, new File(exefsDir(), targetName), report);
+            String text = report.toString();
+            runOnUiThread(() -> status.setText("\n" + text + verdict()));
         }).start();
     }
 
@@ -182,20 +183,51 @@ public class ImportActivity extends Activity {
         return false;
     }
 
-    private boolean copyStream(Uri from, File to) {
+    /**
+     * Copies via a .tmp sibling and only replaces the target after a complete,
+     * non-empty copy, so a failed copy can never leave a 0-byte file behind or
+     * destroy a good file that was already there. Reports the byte count.
+     */
+    private boolean copyOneFile(Uri from, File to, StringBuilder report) {
+        File tmp = new File(to.getParentFile(), to.getName() + ".tmp");
+        long total = 0;
         try {
             to.getParentFile().mkdirs();
             try (InputStream in = getContentResolver().openInputStream(from);
-                 OutputStream out = new FileOutputStream(to)) {
-                if (in == null) return false;
+                 OutputStream out = new FileOutputStream(tmp)) {
+                if (in == null) throw new IllegalStateException("stream null");
                 byte[] buffer = new byte[128 * 1024];
                 int n;
                 while ((n = in.read(buffer)) > 0) {
                     out.write(buffer, 0, n);
+                    total += n;
                 }
             }
-            return to.isFile() && to.length() > 0;
+            if (total == 0) {
+                tmp.delete();
+                report.append("gagal: ").append(to.getName())
+                        .append(" — sumber memberi 0 byte.\n");
+                return false;
+            }
+            if (to.exists() && !to.delete()) {
+                tmp.delete();
+                report.append("gagal: ").append(to.getName())
+                        .append(" — file lama tidak bisa diganti.\n");
+                return false;
+            }
+            if (!tmp.renameTo(to)) {
+                tmp.delete();
+                report.append("gagal: ").append(to.getName())
+                        .append(" — salinan tidak bisa dipasang.\n");
+                return false;
+            }
+            report.append("tersalin: ").append(to.getName())
+                    .append(" (").append(total).append(" byte)\n");
+            return true;
         } catch (Throwable e) {
+            tmp.delete();
+            report.append("gagal: ").append(to.getName())
+                    .append(" — ").append(e.getMessage()).append('\n');
             return false;
         }
     }
