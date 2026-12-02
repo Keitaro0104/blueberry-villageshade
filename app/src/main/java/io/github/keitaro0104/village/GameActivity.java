@@ -52,6 +52,9 @@ public class GameActivity extends Activity {
     /** Implemented in cpp/nso_inspect.c: links imports across the modules. */
     private static native String nativeLinkNso(String exefsDir);
 
+    /** Implemented in cpp/nso_inspect.c: first trapped execution of the inits. */
+    private static native String nativeExecNso(String exefsDir);
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -174,10 +177,24 @@ public class GameActivity extends Activity {
             text.append("tautan: library village_runtime gagal dimuat\n");
         }
 
-        text.append("\nRuntime beneran belum ada - ini anak tangga S5d ")
-                .append("(tiga modul dimuat bersamaan, direlokasi, dan ditautkan; ")
-                .append("belum dieksekusi).\nBerikutnya: ")
-                .append("panggung eksekusi pertama.");
+        text.append("\nEksekusi pertama (S5e):\n");
+        if (NATIVE_READY) {
+            try {
+                String execReport = nativeExecNso(
+                        new File(dir, "exefs").getAbsolutePath());
+                text.append(execReport);
+            } catch (Throwable e) {
+                text.append("jalan: panggilan gagal - ")
+                        .append(e.getMessage()).append('\n');
+            }
+        } else {
+            text.append("jalan: library village_runtime gagal dimuat\n");
+        }
+
+        text.append("\nRuntime beneran belum ada - ini anak tangga S5e ")
+                .append("(fungsi init dipanggil dengan jebakan; berhenti di ")
+                .append("permintaan kernel pertama).\nBerikutnya: ")
+                .append("menjawab permintaan kernel itu (kernel mini).");
 
         writeLog(dir, text.toString());
 
