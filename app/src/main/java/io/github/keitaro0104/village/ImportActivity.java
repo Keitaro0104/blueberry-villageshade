@@ -146,9 +146,9 @@ public class ImportActivity extends Activity {
                     }
                 }
                 if (copied == 0) {
-                    report.append("Tidak ada file exefs (main/sdk/rtld/main.npdm) "
+                    report.append("Tidak ada file exefs (main/sdk/rtld/main.npdm) ")
                             .append("di folder itu. Pilih folder exefs-nya langsung, ")
-                            .append("bukan folder di atasnya."));
+                            .append("bukan folder di atasnya.");
                 }
             } catch (Throwable e) {
                 report.append("Gagal membaca folder: ").append(e.getMessage());
