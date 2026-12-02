@@ -2,9 +2,30 @@ plugins {
     id 'com.android.application'
 }
 
+// Fixed debug key for every build: CI runners would otherwise each mint
+// their own debug key, and Android refuses to update an app whose signature
+// changed ("package conflicts with an existing package"). The keystore is
+// committed base64-encoded (village-debug.keystore.b64 in the repo root)
+// because it is binary; it is a throwaway debug key, not a secret.
+def debugKs = rootProject.file('village-debug.keystore')
+if (!debugKs.exists()) {
+    def b64 = rootProject.file('village-debug.keystore.b64')
+            .getText('UTF-8').replaceAll(/\s/, '')
+    debugKs.bytes = java.util.Base64.decoder.decode(b64)
+}
+
 android {
     namespace 'io.github.keitaro0104.village'
     compileSdk 35
+
+    signingConfigs {
+        debug {
+            storeFile rootProject.file('village-debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
 
     defaultConfig {
         applicationId 'io.github.keitaro0104.village'
