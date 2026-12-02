@@ -953,8 +953,11 @@ static int nso_link_dir(const char *dir, char *out, size_t out_len) {
  * garbage syscall number, so the guest must never execute one raw.
  * With the patch, reaching a kernel request raises SIGTRAP and we learn
  * exactly which SVC the game asked for first. The modules' init
- * functions (DT_INIT, then .init_array, in rtld -> sdk -> main order)
- * are then called one by one on a dedicated thread, each call trapped:
+ * functions (DT_INIT, then .init_array, in sdk -> main order) are then
+ * called one by one on a dedicated thread, each call trapped. rtld is
+ * skipped since S5f: this runtime replaces the loader, and the S5e
+ * phone run proved rtld's init expects the kernel entry contract (it
+ * stopped dereferencing a raw module-relative offset, rtld+0x1c54):
  * signals are caught, recorded (signal, PC as module+offset, fault
  * address, SVC id) and the run stops at the first trap. A watchdog in
  * the caller abandons (and leaks, deliberately) a run that does not
@@ -1008,12 +1011,18 @@ static volatile int g_trap_set = 0;
 static volatile int g_trap_sig = 0;
 static volatile unsigned long g_trap_pc = 0;
 static volatile unsigned long g_trap_addr = 0;
+static volatile unsigned long g_trap_regs[9];
+static volatile unsigned long g_trap_sp = 0;
 
 static void trap_handler(int sig, siginfo_t *info, void *uctx) {
     ucontext_t *uc = (ucontext_t *)uctx;
     g_trap_sig = sig;
     g_trap_pc = (unsigned long)uc->uc_mcontext.pc;
     g_trap_addr = (unsigned long)info->si_addr;
+    for (int i = 0; i < 9; i++) {
+        g_trap_regs[i] = (unsigned long)uc->uc_mcontext.regs[i];
+    }
+    g_trap_sp = (unsigned long)uc->uc_mcontext.sp;
     g_trap_set = 1;
     siglongjmp(g_jmp, 1);
 }
@@ -1070,9 +1079,11 @@ static void *exec_thread_main(void *arg) {
     for (int i = 0; i < 5; i++) {
         sigaction(sigs[i], &sa, NULL);
     }
-    const int order[3] = {2, 1, 0}; /* rtld, sdk, main */
+    exec_line(job,
+              "jalan: rtld dilewati - loader digantikan runtime ini\n");
+    const int order[2] = {1, 0}; /* sdk, main */
     int stopped = 0;
-    for (int oi = 0; oi < 3 && !stopped; oi++) {
+    for (int oi = 0; oi < 2 && !stopped; oi++) {
         struct link_mod *m = &mods[order[oi]];
         long total = (m->init != 0 ? 1 : 0) +
                      (long)(m->init_arraysz / 8);
@@ -1137,6 +1148,20 @@ static void *exec_thread_main(void *arg) {
                               m->label, done_count + 1, total,
                               g_trap_sig, where_buf, g_trap_addr);
                 }
+                exec_line(job,
+                          "jalan: register x0=0x%lx x1=0x%lx x2=0x%lx "
+                          "x3=0x%lx x4=0x%lx x5=0x%lx x6=0x%lx x7=0x%lx "
+                          "x8=0x%lx sp=0x%lx\n",
+                          (unsigned long)g_trap_regs[0],
+                          (unsigned long)g_trap_regs[1],
+                          (unsigned long)g_trap_regs[2],
+                          (unsigned long)g_trap_regs[3],
+                          (unsigned long)g_trap_regs[4],
+                          (unsigned long)g_trap_regs[5],
+                          (unsigned long)g_trap_regs[6],
+                          (unsigned long)g_trap_regs[7],
+                          (unsigned long)g_trap_regs[8],
+                          (unsigned long)g_trap_sp);
                 stopped = 1;
                 break;
             }
@@ -1246,8 +1271,13 @@ static int nso_exec_dir(const char *dir, char *out, size_t out_len) {
     }
 #else
     {
-        const int order[3] = {2, 1, 0};
-        for (int oi = 0; oi < 3; oi++) {
+        n = snprintf(w, cap,
+                     "jalan: rtld dilewati - loader digantikan runtime "
+                     "ini\n");
+        w += n;
+        cap -= (size_t)n;
+        const int order[2] = {1, 0};
+        for (int oi = 0; oi < 2; oi++) {
             struct link_mod *m = &mods[order[oi]];
             long total = (m->init != 0 ? 1 : 0) +
                          (long)(m->init_arraysz / 8);
