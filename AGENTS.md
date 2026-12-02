@@ -1,0 +1,42 @@
+# Notes for agents working in this repository
+
+This project is built by a non-programmer owner directing AI assistants
+(Muse, in more than one session/tool). These notes are how any assistant
+picks the work up cold. The owner decides; assistants type and teach.
+
+## What this is
+
+A single-game Android launcher + native runtime for **Village in the Shade**
+(Nintendo Switch, title ID `0100254027E50000`), modelled on RavenXior's
+FoMT/AWL ports, with nx2Arm and Banana/Peanuts Native as further references.
+Design contract and roadmap: `README.md` and `docs/LAUNCHER-ANATOMY.md`.
+
+## Hard rules
+
+- **Bring your own game.** Never commit game files, keys, firmware, or
+  anything extracted from them. The exefs build ID of the owner's dump
+  (main: `4c36bd67effc6f7a51f6fb85715c60b69c4cd0db0`) is a fact, not content.
+- **Small steps, one rung at a time** (S1, S2, ... in the README). Do not
+  start the next rung without the owner's go-ahead. The owner reviews and
+  merges pull requests himself.
+- **Launcher ↔ runtime contract is files, not IPC**: small text files in the
+  data folder `SOS Village` (`config.txt`, `nx.log`, `nx.log.prev`,
+  `launcher_crash.txt`). Keep Java thin; intelligence belongs in native code
+  later (S5+).
+- Per-build knowledge is keyed by the NSO build ID, never by "the game" in
+  general — the same discipline the reference projects use.
+- English in code, comments, and docs. The owner works in Indonesian; explain
+  changes to him in Indonesian, in the PR or chat, not in the code.
+
+## Build
+
+There is no Gradle wrapper yet. CI (`.github/workflows/build.yml`) downloads
+Gradle 8.10.2, builds `assembleDebug` with JDK 17 / AGP 8.6.1 / compileSdk 35,
+and attaches the APK to a Release named `build-<run number>`. The APK is a
+sideload test build with the Android debug signature.
+
+## State
+
+- S1 (launcher skeleton) is the current code: crash handler in `VillageApp`,
+  tabbed `Launcher`, `:import` / `:game` / `:relaunch` processes, one-file log
+  export. No runtime, no importer yet.
