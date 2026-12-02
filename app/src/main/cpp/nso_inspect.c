@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 static uint32_t rd32(const unsigned char *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16)
@@ -182,14 +183,158 @@ static void nso_inspect_dir(const char *dir, char *out, size_t out_cap) {
     }
 }
 
+/*
+ * S5b: map one module into memory the way a real loader lays it out -
+ * reserve the whole span, copy each decompressed segment to its memory
+ * offset, then set final permissions (text RX, rodata R, data+bss RW).
+ * The bytes are verified from the mapped memory itself (FNV must match
+ * the decompressed buffer), and the mapping is released afterwards:
+ * nothing is executed yet.
+ */
+static size_t align_up(size_t v, size_t a) {
+    return (v + a - 1) & ~(a - 1);
+}
+
+static void map_one(const char *path, const char *label, char *out,
+                    size_t out_cap) {
+    size_t used = strlen(out);
+    char *w = out + used;
+    size_t cap = out_cap - used;
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        snprintf(w, cap, "peta: %s - tidak bisa dibuka\n", label);
+        return;
+    }
+    fseek(f, 0, SEEK_END);
+    long file_len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char *buf = (unsigned char *)malloc((size_t)file_len);
+    if (!buf || fread(buf, 1, (size_t)file_len, f) != (size_t)file_len) {
+        snprintf(w, cap, "peta: %s - gagal dibaca\n", label);
+        free(buf);
+        fclose(f);
+        return;
+    }
+    fclose(f);
+    if (file_len < 0x100 || memcmp(buf, "NSO0", 4) != 0) {
+        snprintf(w, cap, "peta: %s - bukan NSO0\n", label);
+        free(buf);
+        return;
+    }
+    uint32_t flags = rd32(buf + 0x0C);
+    struct seg segs[3];
+    const char *names[3] = {"text", "rodata", "data"};
+    const char *perm_names[3] = {"RX", "R", "RW"};
+    for (int i = 0; i < 3; i++) {
+        const unsigned char *hdr = buf + 0x10 + i * 0x10;
+        segs[i].name = names[i];
+        segs[i].file_off = rd32(hdr);
+        segs[i].mem_off = rd32(hdr + 4);
+        segs[i].decomp_size = rd32(hdr + 8);
+        segs[i].comp_size = rd32(buf + 0x60 + i * 4);
+        segs[i].compressed = (flags >> i) & 1;
+    }
+    uint32_t bss_size = rd32(buf + 0x3C);
+    size_t bss_off = (size_t)segs[2].mem_off + segs[2].decomp_size;
+    size_t span = bss_off + bss_size;
+    for (int i = 0; i < 3; i++) {
+        size_t end = (size_t)segs[i].mem_off + segs[i].decomp_size;
+        if (end > span) span = end;
+    }
+    size_t aligned_span = align_up(span, 0x1000);
+    unsigned char *base = (unsigned char *)mmap(
+            NULL, aligned_span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) {
+        snprintf(w, cap, "peta: %s - mmap GAGAL\n", label);
+        free(buf);
+        return;
+    }
+    int n = snprintf(w, cap, "peta: %s di %p, rentang %zu byte\n", label,
+                     (void *)base, aligned_span);
+    w += n;
+    cap -= (size_t)n;
+
+    uint64_t expect[3] = {0, 0, 0};
+    int copied[3] = {0, 0, 0};
+    for (int i = 0; i < 3; i++) {
+        struct seg *s = &segs[i];
+        unsigned char *tmp =
+                (unsigned char *)malloc(s->decomp_size ? s->decomp_size : 1);
+        if (!tmp) continue;
+        long produced = -1;
+        if (s->compressed) {
+            if (s->file_off + s->comp_size <= (uint32_t)file_len) {
+                produced = lz4_decompress_block(buf + s->file_off,
+                                                s->comp_size, tmp,
+                                                s->decomp_size);
+            }
+        } else if (s->file_off + s->decomp_size <= (uint32_t)file_len) {
+            memcpy(tmp, buf + s->file_off, s->decomp_size);
+            produced = (long)s->decomp_size;
+        }
+        if (produced == (long)s->decomp_size) {
+            expect[i] = fnv1a(tmp, s->decomp_size);
+            unsigned char *dst = base + s->mem_off;
+            size_t range = align_up(s->decomp_size, 0x1000);
+            if (mprotect(dst, range, PROT_READ | PROT_WRITE) == 0) {
+                memcpy(dst, tmp, s->decomp_size);
+                copied[i] = 1;
+            }
+        }
+        free(tmp);
+    }
+    /* Final permissions: text RX, rodata R, data through end of span RW
+       (that tail range is the data segment plus the zero-filled bss). */
+    const int perms[3] = {PROT_READ | PROT_EXEC, PROT_READ,
+                          PROT_READ | PROT_WRITE};
+    for (int i = 0; i < 2; i++) {
+        mprotect(base + segs[i].mem_off,
+                 align_up(segs[i].decomp_size, 0x1000), perms[i]);
+    }
+    mprotect(base + segs[2].mem_off, aligned_span - segs[2].mem_off,
+             perms[2]);
+
+    for (int i = 0; i < 3; i++) {
+        uint64_t from_mem = copied[i]
+                ? fnv1a(base + segs[i].mem_off, segs[i].decomp_size)
+                : 0;
+        n = snprintf(w, cap, "  %s @ +0x%x [%s], fnv %016llx%s\n",
+                     segs[i].name, segs[i].mem_off, perm_names[i],
+                     (unsigned long long)from_mem,
+                     copied[i] && from_mem == expect[i] ? " (pas)"
+                                                        : " (GAGAL)");
+        w += n;
+        cap -= (size_t)n;
+    }
+    n = snprintf(w, cap, "  bss @ +0x%zx, %u byte [RW]\n", bss_off, bss_size);
+    w += n;
+    cap -= (size_t)n;
+    munmap(base, aligned_span);
+    snprintf(w, cap, "peta: %s dilepas\n", label);
+    free(buf);
+}
+
+/* Maps main, sdk and rtld inside the given exefs folder. */
+static void nso_map_dir(const char *dir, char *out, size_t out_cap) {
+    out[0] = 0;
+    const char *names[3] = {"main", "sdk", "rtld"};
+    for (int i = 0; i < 3; i++) {
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+        map_one(path, names[i], out, out_cap);
+    }
+}
+
 #ifdef NSO_HOST_TEST
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: nso_test <exefs dir>\n");
         return 2;
     }
-    static char report[8192];
+    static char report[16384];
     nso_inspect_dir(argv[1], report, sizeof(report));
+    fputs(report, stdout);
+    nso_map_dir(argv[1], report, sizeof(report));
     fputs(report, stdout);
     return 0;
 }
@@ -203,6 +348,17 @@ Java_io_github_keitaro0104_village_GameActivity_nativeInspectNso(
     const char *path = (*env)->GetStringUTFChars(env, dir, NULL);
     static char report[8192];
     nso_inspect_dir(path, report, sizeof(report));
+    (*env)->ReleaseStringUTFChars(env, dir, path);
+    return (*env)->NewStringUTF(env, report);
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_keitaro0104_village_GameActivity_nativeMapNso(
+        JNIEnv *env, jclass clazz, jstring dir) {
+    (void)clazz;
+    const char *path = (*env)->GetStringUTFChars(env, dir, NULL);
+    static char report[8192];
+    nso_map_dir(path, report, sizeof(report));
     (*env)->ReleaseStringUTFChars(env, dir, path);
     return (*env)->NewStringUTF(env, report);
 }
