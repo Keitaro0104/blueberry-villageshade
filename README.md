@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S5l — raw-offset safety net
+## Status: S5m — visible, measured execution
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -154,8 +154,20 @@ and will verify its exact build ID before anything runs.
   decoder. Both are counted and reported like the TLS
   redirections. The trap report also gains the return address
   (LR) and a stack scan, a poor man's backtrace for the next wall.
-- **S5m+** — more SVCs as the logs name them, HLE services, and
-  NVN over Vulkan.
+- **S5l phone test**: no crash, but the 20 s watchdog expired and
+  the thread was abandoned — the run got past the old wall and
+  then either drowned in emulated accesses or spun somewhere in
+  sdk init, leaving zero evidence (the counters print only at the
+  end of a finished run).
+- **S5m** — this code: visible, measured execution. GameActivity
+  shows its screen FIRST and runs the diagnostics on a worker
+  thread, publishing each section to the screen and nx.log as it
+  completes — no more blank wait. The exec watchdog rises to
+  60 s, and on timeout it first writes a snapshot (TLS/data/jump
+  counters plus the last emulated activity) into the log, so even
+  a hang produces evidence.
+- **S5n+** — whatever the snapshot names, then more SVCs as the
+  logs name them, HLE services, and NVN over Vulkan.
 
 ## Build
 
