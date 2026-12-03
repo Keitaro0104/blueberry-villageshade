@@ -1057,6 +1057,15 @@ static volatile unsigned long g_jump_emu_first = 0;
 static volatile int g_jump_emu_first_mod = -1;
 static volatile unsigned long g_trap_lr = 0;
 
+/* S5m: last-activity markers, updated by every successful
+ * emulation, so the watchdog can snapshot WHERE the guest was
+ * last seen making progress before it abandons the thread
+ * (the S5l phone test timed out with zero evidence). */
+static volatile int g_last_act_kind = 0; /* 1 TLS, 2 data, 3 jump */
+static volatile unsigned long g_last_act_pc = 0;
+static volatile unsigned long g_last_jump_off = 0;
+static volatile int g_last_jump_mod = -1;
+
 static int module_index_of(unsigned long addr) {
     for (int i = 0; i < 3; i++) {
         if (addr >= g_mod_base[i] &&
@@ -1153,6 +1162,8 @@ static void trap_handler(int sig, siginfo_t *info, void *uctx) {
                     g_tls_emu_first_pc = pc;
                 }
                 g_tls_emu++;
+                g_last_act_kind = 1;
+                g_last_act_pc = pc;
                 return;
             }
             if (fa >= GUEST_TLS_SIZE && fa < g_mod_span[pc_mod] &&
@@ -1162,6 +1173,8 @@ static void trap_handler(int sig, siginfo_t *info, void *uctx) {
                     g_data_emu_first_pc = pc;
                 }
                 g_data_emu++;
+                g_last_act_kind = 2;
+                g_last_act_pc = pc;
                 return;
             }
         }
@@ -1195,6 +1208,10 @@ static void trap_handler(int sig, siginfo_t *info, void *uctx) {
                     g_jump_emu_first_mod = target;
                 }
                 g_jump_emu++;
+                g_last_act_kind = 3;
+                g_last_act_pc = lr;
+                g_last_jump_off = pc;
+                g_last_jump_mod = target;
                 uc->uc_mcontext.pc =
                         (unsigned long long)(g_mod_base[target] + pc);
                 return;
@@ -1649,7 +1666,7 @@ static int nso_exec_dir(const char *dir, char *out, size_t out_len) {
     }
     pthread_attr_destroy(&attr);
     int waited = 0;
-    while (!job.done && waited < 200) {
+    while (!job.done && waited < 600) {
         struct timespec ts;
         ts.tv_sec = 0;
         ts.tv_nsec = 100 * 1000 * 1000;
@@ -1659,8 +1676,36 @@ static int nso_exec_dir(const char *dir, char *out, size_t out_len) {
     if (!job.done) {
         job.abandoned = 1;
         used = strlen(out);
+        used += (size_t)snprintf(out + used, out_len - used,
+                        "jalan: snapshot watchdog: TLS %ld, data "
+                        "%ld, lompatan %ld kali\n",
+                        (long)g_tls_emu, (long)g_data_emu,
+                        (long)g_jump_emu);
+        if (g_last_act_kind == 1 || g_last_act_kind == 2) {
+            unsigned long aoff = 0;
+            const char *awhere = module_of(mods,
+                    (unsigned long)g_last_act_pc, &aoff);
+            used += (size_t)snprintf(out + used, out_len - used,
+                            "jalan: snapshot watchdog: aktivitas "
+                            "terakhir: %s di %s+0x%lx\n",
+                            g_last_act_kind == 1 ? "TLS" : "data",
+                            awhere != NULL ? awhere : "?", aoff);
+        } else if (g_last_act_kind == 3) {
+            unsigned long aoff = 0;
+            const char *awhere = module_of(mods,
+                    (unsigned long)g_last_act_pc, &aoff);
+            used += (size_t)snprintf(out + used, out_len - used,
+                            "jalan: snapshot watchdog: aktivitas "
+                            "terakhir: lompatan ke %s+0x%lx (dari "
+                            "LR %s+0x%lx)\n",
+                            g_last_jump_mod >= 0
+                                    ? mods[g_last_jump_mod].label
+                                    : "?",
+                            (unsigned long)g_last_jump_off,
+                            awhere != NULL ? awhere : "?", aoff);
+        }
         snprintf(out + used, out_len - used,
-                 "jalan: waktu habis (20 detik) - thread ditinggalkan, "
+                 "jalan: waktu habis (60 detik) - thread ditinggalkan, "
                  "peta tidak dilepas\n");
         pthread_detach(th);
         return 0; /* mappings deliberately leaked */
