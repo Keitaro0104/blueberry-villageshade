@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S5k — guest TLS
+## Status: S5k.1 — guest TLS by fault emulation
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -124,13 +124,24 @@ and will verify its exact build ID before anything runs.
   first init function ran and faulted reading the thread pointer
   (mrs tpidrro_el0 returned 0; load at TLS+0x1f8) inside a musl
   mutex helper.
-- **S5k** — this code: guest TLS. All 124 mrs tpidrro_el0 read
-  sites (all in sdk) are patched to the writable twin register
-  TPIDR_EL0 (encodings differ by 0x20, capstone-verified); a guest
-  TLS block with a fake thread struct (tid 1 at +0x1b0, its pointer
-  at TLS+0x1f8) is installed in TPIDR_EL0 around each DT_INIT call,
-  and the host TLS is restored for reporting and inside the SVC
-  handler around mprotect.
+- **S5k** — guest TLS, first attempt (FAILED on the phone): all
+  124 mrs tpidrro_el0 read sites patched to TPIDR_EL0, a fake TLS
+  block installed in that register around each DT_INIT call. The
+  phone test died silently — blank screen, app closed, no new
+  log. An independent review found the premise flawed: Android's
+  signal chain (libsigchain/ART) and Bionic treat TPIDR_EL0 as the
+  HOST thread's identity, so the run's first trap was delivered
+  into machinery reading the fake block's zeros.
+- **S5k.1** — this code: guest TLS by fault emulation. TPIDR_EL0
+  is never touched and the read sites stay pristine. The guest
+  still reads its thread pointer as 0 and faults on the
+  dereference; the trap handler recognises a scalar load/store
+  whose address came from that null base, performs the access
+  against a 64 KB guest block (fake thread struct pointer at
+  +0x1f8, tid 1 at struct+0x1b0) and resumes the guest, counting
+  the redirections. GameActivity also flushes nx.log before the
+  exec call now, so a hard native death can no longer erase the
+  session.
 - **S5l+** — more SVCs as the logs name them, HLE services, and NVN
   over Vulkan.
 
