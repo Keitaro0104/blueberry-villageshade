@@ -1019,6 +1019,39 @@ static volatile unsigned long g_trap_sp = 0;
 /* S5h: the mini-kernel's answered-SVC counters, indexed by SVC id. */
 static volatile long g_svc_answered[256];
 
+/* S5k: guest TLS. g_guest_tls is the block the guest thread pointer
+ * (TPIDR_EL0, after the read-site patch) points at while guest code
+ * runs; g_guest_thread is the fake musl thread struct its +0x1f8
+ * slot names, with the thread id the mutex helpers read at +0x1b0.
+ * g_host_tls restores the Android thread's own pointer whenever
+ * host code (reporting, libc) runs on this thread. */
+static unsigned char *g_guest_tls = NULL;
+static unsigned char *g_guest_thread = NULL;
+static unsigned long g_host_tls = 0;
+
+static inline unsigned long rd_tpidr_el0(void) {
+    unsigned long v;
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(v));
+    return v;
+}
+static inline void wr_tpidr_el0(unsigned long v) {
+    __asm__ volatile("msr tpidr_el0, %0" ::"r"(v) : "memory");
+}
+static void guest_tls_setup(void) {
+    if (g_guest_tls != NULL) {
+        return;
+    }
+    g_guest_thread = (unsigned char *)calloc(1, 0x1000);
+    g_guest_tls = (unsigned char *)calloc(1, 0x1000);
+    if (g_guest_thread == NULL || g_guest_tls == NULL) {
+        g_guest_tls = NULL;
+        return;
+    }
+    *(uint32_t *)(g_guest_thread + 0x1b0) = 1;
+    *(unsigned long *)(g_guest_tls + 0x1f8) =
+            (unsigned long)g_guest_thread;
+}
+
 static void trap_handler(int sig, siginfo_t *info, void *uctx) {
     ucontext_t *uc = (ucontext_t *)uctx;
     if (sig == SIGTRAP) {
@@ -1043,8 +1076,16 @@ static void trap_handler(int sig, siginfo_t *info, void *uctx) {
                 if (pm & 1) { prot |= PROT_READ; }
                 if (pm & 2) { prot |= PROT_WRITE; }
                 if (pm & 4) { prot |= PROT_EXEC; }
-                if (sz == 0 ||
-                    mprotect((void *)a, (size_t)sz, prot) == 0) {
+                int mrc = 0;
+                if (sz != 0) {
+                    /* mprotect is host libc: give the thread its own
+                     * TLS back for the call, then the guest's. */
+                    unsigned long saved = rd_tpidr_el0();
+                    wr_tpidr_el0(g_host_tls);
+                    mrc = mprotect((void *)a, (size_t)sz, prot);
+                    wr_tpidr_el0(saved);
+                }
+                if (mrc == 0) {
                     uc->uc_mcontext.regs[0] = 0;
                     uc->uc_mcontext.pc = pc + 4;
                     g_svc_answered[0x02]++;
@@ -1113,6 +1154,8 @@ static const char *module_of(struct link_mod *mods, unsigned long pc,
 static void *exec_thread_main(void *arg) {
     struct exec_job *job = (struct exec_job *)arg;
     struct link_mod *mods = job->mods;
+    guest_tls_setup();
+    g_host_tls = rd_tpidr_el0();
     static unsigned char altstack_mem[65536];
     stack_t ss;
     ss.ss_sp = altstack_mem;
@@ -1143,12 +1186,21 @@ static void *exec_thread_main(void *arg) {
         g_trap_set = 0;
         if (sigsetjmp(g_jmp, 1) == 0) {
             void (*fn)(void) = (void (*)(void))addr;
+            if (g_guest_tls != NULL) {
+                wr_tpidr_el0((unsigned long)g_guest_tls);
+            }
             fn();
+            if (g_guest_tls != NULL) {
+                wr_tpidr_el0(g_host_tls);
+            }
             exec_line(job,
                       "jalan: %s - DT_INIT selesai bersih (init_array "
                       "%ld fungsi dijalankan modul sendiri)\n",
                       m->label, (long)(m->init_arraysz / 8));
         } else {
+            if (g_guest_tls != NULL) {
+                wr_tpidr_el0(g_host_tls);
+            }
             unsigned long pc = g_trap_pc;
             unsigned long off = 0;
             const char *where = module_of(mods, pc, &off);
@@ -1272,6 +1324,31 @@ static long fixup_descriptor(struct link_mod *m) {
 }
 
 /*
+ * S5k: the guest reads its thread pointer with mrs tpidrro_el0,
+ * which the Horizon kernel fills per thread and Android leaves 0
+ * (the S5j phone test faulted at TLS+0x1f8 inside a musl mutex
+ * helper). TPIDRRO_EL0 is read-only from userspace, but its twin
+ * TPIDR_EL0 is writable, and the two encodings differ by exactly
+ * 0x20 in the system-register field (verified with capstone:
+ * 0xD53BD068 = mrs x8, tpidrro_el0; 0xD53BD048 = mrs x8,
+ * tpidr_el0). Rewrite every read site to the writable register and
+ * install our own TLS block there while guest code runs.
+ */
+static long patch_tpidr_sites(struct link_mod *m) {
+    long count = 0;
+    unsigned char *text = m->base + m->segs[0].mem_off;
+    size_t len = m->segs[0].decomp_size;
+    for (size_t o = 0; o + 4 <= len; o += 4) {
+        uint32_t insn = rd32(text + o);
+        if ((insn & 0xFFFFFFE0u) == 0xD53BD060u) {
+            wr32(text + o, insn - 0x20u);
+            count++;
+        }
+    }
+    return count;
+}
+
+/*
  * S5j: the init_array contents are raw offsets too. The S5i phone
  * test answered SVC 0x02/0x03, finished ProtectRelro, and then
  * jumped to 0x5b26d0 — verified in the VM to be init_array entry 0
@@ -1342,6 +1419,10 @@ static int nso_exec_dir(const char *dir, char *out, size_t out_len) {
     for (int i = 0; i < 3; i++) {
         init_fixed_per[i] = fixup_init_array(&mods[i]);
     }
+    long tpidr_sites = 0;
+    for (int i = 0; i < 3; i++) {
+        tpidr_sites += patch_tpidr_sites(&mods[i]);
+    }
     size_t used = strlen(out);
     char *w = out + used;
     size_t cap = out_len - used;
@@ -1364,6 +1445,12 @@ static int nso_exec_dir(const char *dir, char *out, size_t out_len) {
         w += n;
         cap -= (size_t)n;
     }
+    n = snprintf(w, cap,
+                 "jalan: TLS tamu: %ld titik bacaan penunjuk thread "
+                 "dialihkan\n",
+                 tpidr_sites);
+    w += n;
+    cap -= (size_t)n;
 #ifdef __aarch64__
     for (int i = 0; i < 3; i++) {
         __builtin___clear_cache(
