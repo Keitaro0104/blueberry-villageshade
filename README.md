@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S5k.1 — guest TLS by fault emulation
+## Status: S5l — raw-offset safety net
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -132,18 +132,30 @@ and will verify its exact build ID before anything runs.
   signal chain (libsigchain/ART) and Bionic treat TPIDR_EL0 as the
   HOST thread's identity, so the run's first trap was delivered
   into machinery reading the fake block's zeros.
-- **S5k.1** — this code: guest TLS by fault emulation. TPIDR_EL0
-  is never touched and the read sites stay pristine. The guest
-  still reads its thread pointer as 0 and faults on the
-  dereference; the trap handler recognises a scalar load/store
-  whose address came from that null base, performs the access
-  against a 64 KB guest block (fake thread struct pointer at
-  +0x1f8, tid 1 at struct+0x1b0) and resumes the guest, counting
-  the redirections. GameActivity also flushes nx.log before the
-  exec call now, so a hard native death can no longer erase the
-  session.
-- **S5l+** — more SVCs as the logs name them, HLE services, and NVN
-  over Vulkan.
+- **S5k.1** — guest TLS by fault emulation. TPIDR_EL0 is never
+  touched and the read sites stay pristine. The guest still reads
+  its thread pointer as 0 and faults on the dereference; the trap
+  handler recognises a scalar load/store whose address came from
+  that null base, performs the access against a 64 KB guest block
+  (fake thread struct pointer at +0x1f8, tid 1 at struct+0x1b0)
+  and resumes the guest, counting the redirections. GameActivity
+  also flushes nx.log before the exec call now, so a hard native
+  death can no longer erase the session. Phone test 2026-12-03
+  PASSED as a mechanism: 340 TLS accesses redirected, init ran
+  deep, then stopped at a call through a raw function pointer
+  (0x5ebbac) stored in a libc++ vtable-like table that no RELA
+  entry covers — the same loader-fixup family as the descriptor
+  block and the init_array.
+- **S5l** — this code: the raw-offset safety net. The trap handler
+  now also (a) redirects an instruction fetch at a raw offset to
+  base+offset (target module chosen from the return address, else
+  the one covering module) and (b) emulates data accesses through
+  raw offsets against the caller's module image, reusing the TLS
+  decoder. Both are counted and reported like the TLS
+  redirections. The trap report also gains the return address
+  (LR) and a stack scan, a poor man's backtrace for the next wall.
+- **S5m+** — more SVCs as the logs name them, HLE services, and
+  NVN over Vulkan.
 
 ## Build
 
