@@ -177,7 +177,12 @@ public class GameActivity extends Activity {
             text.append("tautan: library village_runtime gagal dimuat\n");
         }
 
-        text.append("\nEksekusi (S5k):\n");
+        // S5k.1: flush everything so far to nx.log BEFORE the native
+        // exec call - if the process dies inside it (as S5k did),
+        // the log still proves how far the session got.
+        writeLog(dir, text.toString());
+
+        text.append("\nEksekusi (S5k.1):\n");
         if (NATIVE_READY) {
             try {
                 String execReport = nativeExecNso(
@@ -191,10 +196,11 @@ public class GameActivity extends Activity {
             text.append("jalan: library village_runtime gagal dimuat\n");
         }
 
-        text.append("\nRuntime beneran belum ada - ini anak tangga S5k ")
-                .append("(TLS tamu: bacaan penunjuk thread game ")
-                .append("dialihkan ke register yang bisa diisi, dan ")
-                .append("blok TLS tamu disiapkan).\nBerikutnya: ")
+        text.append("\nRuntime beneran belum ada - ini anak tangga ")
+                .append("S5k.1 (TLS tamu lewat jebakan fault: register ")
+                .append("thread host tidak disentuh; akses game ke ")
+                .append("penunjuk thread kosong dialihkan penangan ")
+                .append("jebakan ke blok tamu).\nBerikutnya: ")
                 .append("SVC berikutnya yang muncul dari log.");
 
         writeLog(dir, text.toString());
