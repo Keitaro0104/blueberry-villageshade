@@ -191,7 +191,7 @@ exactly what happened between build-1 and build-6.
   themselves were verified sound (ordering, encodings, segments).
   Lesson: never lend the guest a register the host runtime treats
   as its own identity.
-- S5k.1 (this code, v0.15.1): guest TLS by fault emulation.
+- S5k.1 (v0.15.1, PR #15, merged): guest TLS by fault emulation.
   TPIDR_EL0 is never written and the 124 read sites stay pristine
   (patch_tpidr_sites removed). guest_tls_setup callocs a 64 KB
   block emulating guest addresses [0, 0x10000) plus the fake
@@ -210,7 +210,36 @@ exactly what happened between build-1 and build-6.
   faulting instruction (0xF940FD08 = ldr x8, [x8, #0x1f8]).
   GameActivity flushes nx.log right before the exec call, so a
   hard native death leaves the partial session behind.
+  Phone test 2026-12-03 PASSED as a mechanism: full report,
+  "TLS: 340 akses dialihkan" (first at sdk+0x149a00, the S5j
+  crash site), SVC 0x02/0x03 answered, init ran deep. New stop:
+  SIGSEGV with PC == fault addr == x8 == 0x5ebbac — a call
+  through a raw function pointer. VM forensics: the value is
+  stored only at sdk+0xb61730, in a libc++ vtable-like table
+  (RTTI neighbours basic_ofstream/basic_filebuf typeinfos at
+  +0xb616e0/+0xb616f8; sibling slots +0xb61728 = 0x5ebb88,
+  +0xb61768/70/78 = 0x5ebc24/0x5ebc2c/0x5ebc40), and NO
+  RELA/JMPREL entry covers any of those slots (checked by
+  r_offset and by addend) — another rtld fixup channel outside
+  the relocation tables. A blind scan of the RELRO range is NOT
+  viable: 11–14k plausible-looking values there are dense
+  non-pointer data.
   Known latent issues the same review flagged (pre-existing, not
   this rung): the 20 s watchdog abandons the exec thread while
   job/mods live on nso_exec_dir's stack frame; the trap handler's
   sigaction dispositions are process-wide and never restored.
+- S5l (this code, v0.16.0): the raw-offset safety net in
+  trap_handler. (1) Data accesses: tls_emu_access generalised
+  with a backing-base parameter — fault address < GUEST_TLS_SIZE
+  goes to the TLS block as before; a larger fault address below
+  the caller module's span is emulated against that module's
+  image (g_data_emu counter). (2) Instruction fetches: on SIGSEGV
+  with si_addr == pc >= 0x1000 (the PC is unmapped — never
+  dereference it), redirect uc pc to base+offset; the module is
+  the LR owner's when it covers the offset, else the single
+  covering module (g_jump_emu counter). Both classes require
+  g_guest_running; everything is counted and printed with the
+  mini-kernel summary. The stop report also records LR
+  (g_trap_lr, regs[30]) and prints a stack scan (first 96 stack
+  slots, values inside a module shown as module+offset) as a
+  poor man's backtrace.
