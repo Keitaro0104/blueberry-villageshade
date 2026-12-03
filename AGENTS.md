@@ -165,9 +165,25 @@ exactly what happened between build-1 and build-6.
   VM-verified to be sdk init_array entry 0, a raw offset DT_INIT
   called as stored. The descriptor block itself was fully fixed;
   the init_array contents are a second raw table.
-- S5j (this code, v0.14.0): fixup_init_array — the same guard rule
-  (0x1000 <= v < span -> add base) applied to every entry of each
-  module's DT_INIT_ARRAY before execution. Host census on this
-  dump: main 457, sdk 83, rtld 0 entries fixed (every entry was a
-  plausible raw offset). No preinit/fini array is parsed; nothing
-  calls them yet.
+- S5j (v0.14.0, PR #13, merged): fixup_init_array — the same guard
+  rule (0x1000 <= v < span -> add base) applied to every entry of
+  each module's DT_INIT_ARRAY before execution. Host census on
+  this dump: main 457, sdk 83, rtld 0 entries fixed (every entry
+  was a plausible raw offset). No preinit/fini array is parsed;
+  nothing calls them yet. Phone test 2026-12-03: init function 0
+  ran and faulted at sdk+0x149a00, address 0x1f8 — disassembly:
+  mrs x8, tpidrro_el0; ldr x8, [x8, #0x1f8]. TPIDRRO_EL0 is 0 on
+  the Android host thread; the function is a musl mutex helper
+  reading the thread-struct pointer at TLS+0x1f8 and the tid at
+  struct+0x1b0.
+- S5k (this code, v0.15.0): guest TLS. patch_tpidr_sites rewrites
+  every mrs Xt, tpidrro_el0 (mask 0xFFFFFFE0 == 0xD53BD060) to the
+  TPIDR_EL0 variant (insn - 0x20; capstone-verified pair
+  0xD53BD068/0xD53BD048): 124 sites, all in sdk. guest_tls_setup
+  callocs a 0x1000 TLS block and a 0x1000 fake thread struct
+  (tid=1 at +0x1b0, struct pointer at TLS+0x1f8). exec_thread_main
+  saves the host TPIDR_EL0, installs the guest block around each
+  DT_INIT call and restores the host value before any reporting;
+  the SVC 0x02 handler swaps back to the host TLS around mprotect
+  so libc errno stays sane. Only the offsets the logs proved are
+  fabricated; module TLS templates are a later rung if named.
