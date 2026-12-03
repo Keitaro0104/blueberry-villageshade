@@ -224,14 +224,45 @@ public class GameActivity extends Activity {
         // S5k.1: flush everything so far to nx.log BEFORE the native
         // exec call - if the process dies inside it (as S5k did),
         // the log still proves how far the session got.
-        text.append("\nEksekusi (S5m):\n");
+        text.append("\nEksekusi (S5n):\n");
         publish(dir, text);
         if (NATIVE_READY) {
+            // S5n: while the exec runs (up to the 60 s watchdog), a
+            // ticker updates ONLY the screen with the elapsed
+            // seconds, so the long phase no longer looks frozen.
+            final String baseText = text.toString();
+            final long execStart = System.currentTimeMillis();
+            final boolean[] execDone = {false};
+            Thread ticker = new Thread(() -> {
+                while (!execDone[0]) {
+                    try {
+                        Thread.sleep(2000);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    if (execDone[0]) {
+                        return;
+                    }
+                    long secs = (System.currentTimeMillis() - execStart) / 1000;
+                    final String msg = baseText
+                            + "\nEksekusi berjalan… " + secs
+                            + " detik (batas 60)\n";
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && view != null) {
+                            view.setText(msg);
+                        }
+                    });
+                }
+            }, "village-ticker");
+            ticker.setDaemon(true);
+            ticker.start();
             try {
                 text.append(nativeExecNso(exefs));
             } catch (Throwable e) {
                 text.append("jalan: panggilan gagal - ")
                         .append(e.getMessage()).append('\n');
+            } finally {
+                execDone[0] = true;
             }
         } else {
             text.append("jalan: library village_runtime gagal dimuat\n");
@@ -239,11 +270,12 @@ public class GameActivity extends Activity {
         publish(dir, text);
 
         text.append("\nRuntime beneran belum ada - ini anak tangga ")
-                .append("S5m (layar tampil dulu dan diperbarui per ")
-                .append("bagian dari thread latar; watchdog eksekusi ")
-                .append("60 detik dan menulis snapshot penghitung ")
-                .append("emulasi bila waktu habis).\nBerikutnya: ")
-                .append("apa pun yang ditunjuk snapshot/log berikutnya.");
+                .append("S5n (daftar thread di struct thread palsu ")
+                .append("ditautkan sendiri seperti konstruktor aslinya; ")
+                .append("detektor putaran menghentikan eksekusi yang ")
+                .append("berputar di pola alamat yang sama; penghitung ")
+                .append("detik berjalan selama eksekusi).\nBerikutnya: ")
+                .append("apa pun yang ditunjuk log berikutnya.");
         publish(dir, text);
     }
 
