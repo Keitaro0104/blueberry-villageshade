@@ -182,7 +182,7 @@ public class GameActivity extends Activity {
         // the log still proves how far the session got.
         writeLog(dir, text.toString());
 
-        text.append("\nEksekusi (S5k.1):\n");
+        text.append("\nEksekusi (S5l):\n");
         if (NATIVE_READY) {
             try {
                 String execReport = nativeExecNso(
@@ -197,11 +197,12 @@ public class GameActivity extends Activity {
         }
 
         text.append("\nRuntime beneran belum ada - ini anak tangga ")
-                .append("S5k.1 (TLS tamu lewat jebakan fault: register ")
-                .append("thread host tidak disentuh; akses game ke ")
-                .append("penunjuk thread kosong dialihkan penangan ")
-                .append("jebakan ke blok tamu).\nBerikutnya: ")
-                .append("SVC berikutnya yang muncul dari log.");
+                .append("S5l (jaring pengaman offset mentah: lompatan ")
+                .append("dan akses data lewat penunjuk yang belum ")
+                .append("dibetulkan loader dialihkan penangan jebakan ")
+                .append("ke alamat aslinya, semuanya dicatat).\n")
+                .append("Berikutnya: SVC berikutnya yang muncul ")
+                .append("dari log.");
 
         writeLog(dir, text.toString());
 
