@@ -177,7 +177,7 @@ public class GameActivity extends Activity {
             text.append("tautan: library village_runtime gagal dimuat\n");
         }
 
-        text.append("\nEksekusi (S5j):\n");
+        text.append("\nEksekusi (S5k):\n");
         if (NATIVE_READY) {
             try {
                 String execReport = nativeExecNso(
@@ -191,10 +191,10 @@ public class GameActivity extends Activity {
             text.append("jalan: library village_runtime gagal dimuat\n");
         }
 
-        text.append("\nRuntime beneran belum ada - ini anak tangga S5j ")
-                .append("(isi init_array dibetulkan seperti blok ")
-                .append("deskriptor, supaya DT_INIT memanggil fungsi ")
-                .append("init yang benar).\nBerikutnya: ")
+        text.append("\nRuntime beneran belum ada - ini anak tangga S5k ")
+                .append("(TLS tamu: bacaan penunjuk thread game ")
+                .append("dialihkan ke register yang bisa diisi, dan ")
+                .append("blok TLS tamu disiapkan).\nBerikutnya: ")
                 .append("SVC berikutnya yang muncul dari log.");
 
         writeLog(dir, text.toString());
