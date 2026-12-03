@@ -1042,6 +1042,31 @@ static volatile int g_guest_running = 0;
 static unsigned long g_mod_base[3];
 static unsigned long g_mod_span[3];
 
+/* S5l: the raw-offset safety net. The S5k.1 phone test stopped at
+ * a call through a raw function pointer (0x5ebbac, stored in a
+ * libc++ vtable-like table in sdk data that no RELA entry covers -
+ * the same loader-fixup family as the descriptor block and the
+ * init_array). Two more emulation counters: data accesses through
+ * raw module offsets, and instruction fetches at raw offsets
+ * (calls/jumps through unfixed pointers), plus the LR the trap
+ * report now records. */
+static volatile long g_data_emu = 0;
+static volatile unsigned long g_data_emu_first_pc = 0;
+static volatile long g_jump_emu = 0;
+static volatile unsigned long g_jump_emu_first = 0;
+static volatile int g_jump_emu_first_mod = -1;
+static volatile unsigned long g_trap_lr = 0;
+
+static int module_index_of(unsigned long addr) {
+    for (int i = 0; i < 3; i++) {
+        if (addr >= g_mod_base[i] &&
+            addr < g_mod_base[i] + g_mod_span[i]) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 static void guest_tls_setup(void) {
     if (g_tls_block != NULL) {
         return;
@@ -1068,7 +1093,8 @@ static void guest_tls_setup(void) {
  * instruction. Returns 1 when emulated.
  */
 static int tls_emu_access(ucontext_t *uc, unsigned long pc,
-                          unsigned long fa) {
+                          unsigned long fa,
+                          unsigned char *backing) {
     uint32_t insn = *(const uint32_t *)pc;
     if ((insn & 0x3B000000u) != 0x39000000u) {
         return 0;
@@ -1085,7 +1111,7 @@ static int tls_emu_access(ucontext_t *uc, unsigned long pc,
         return 0;
     }
     unsigned nbytes = 1u << size;
-    void *host = (void *)(g_tls_block + fa);
+    void *host = (void *)(backing + fa);
     if (opc == 0) {
         unsigned long v = (rt == 31)
                 ? 0 : (unsigned long)uc->uc_mcontext.regs[rt];
@@ -1112,23 +1138,67 @@ static int tls_emu_access(ucontext_t *uc, unsigned long pc,
 
 static void trap_handler(int sig, siginfo_t *info, void *uctx) {
     ucontext_t *uc = (ucontext_t *)uctx;
-    if (sig == SIGSEGV && g_guest_running && g_tls_block != NULL) {
+    if (sig == SIGSEGV && g_guest_running) {
         unsigned long pc = (unsigned long)uc->uc_mcontext.pc;
         unsigned long fa = (unsigned long)info->si_addr;
-        int in_guest = 0;
-        for (int i = 0; i < 3; i++) {
-            if (pc >= g_mod_base[i] &&
-                pc < g_mod_base[i] + g_mod_span[i]) {
-                in_guest = 1;
+        int pc_mod = module_index_of(pc);
+        if (pc_mod >= 0) {
+            /* Data access through a raw pointer (the TLS block for
+             * small offsets, the caller's own module image for
+             * larger ones). The decoder verifies the instruction
+             * really computed this address. */
+            if (g_tls_block != NULL && fa < GUEST_TLS_SIZE &&
+                tls_emu_access(uc, pc, fa, g_tls_block)) {
+                if (g_tls_emu == 0) {
+                    g_tls_emu_first_pc = pc;
+                }
+                g_tls_emu++;
+                return;
+            }
+            if (fa >= GUEST_TLS_SIZE && fa < g_mod_span[pc_mod] &&
+                tls_emu_access(uc, pc, fa,
+                               (unsigned char *)g_mod_base[pc_mod])) {
+                if (g_data_emu == 0) {
+                    g_data_emu_first_pc = pc;
+                }
+                g_data_emu++;
+                return;
             }
         }
-        if (in_guest && fa < GUEST_TLS_SIZE &&
-            tls_emu_access(uc, pc, fa)) {
-            if (g_tls_emu == 0) {
-                g_tls_emu_first_pc = pc;
+        /* Instruction fetch at a raw offset: a call or jump through
+         * a pointer the console loader would have base-fixed. The
+         * PC is unmapped here, so nothing may dereference it; the
+         * target module is the caller's (from LR) when it covers
+         * the offset, else the one module that covers it. */
+        if (fa == pc && pc >= 0x1000) {
+            unsigned long lr =
+                    (unsigned long)uc->uc_mcontext.regs[30];
+            int lr_mod = module_index_of(lr);
+            int target = -1;
+            if (lr_mod >= 0 && pc < g_mod_span[lr_mod]) {
+                target = lr_mod;
+            } else {
+                int cover = -1, ncover = 0;
+                for (int i = 0; i < 3; i++) {
+                    if (pc < g_mod_span[i]) {
+                        cover = i;
+                        ncover++;
+                    }
+                }
+                if (ncover == 1) {
+                    target = cover;
+                }
             }
-            g_tls_emu++;
-            return;
+            if (target >= 0) {
+                if (g_jump_emu == 0) {
+                    g_jump_emu_first = pc;
+                    g_jump_emu_first_mod = target;
+                }
+                g_jump_emu++;
+                uc->uc_mcontext.pc =
+                        (unsigned long long)(g_mod_base[target] + pc);
+                return;
+            }
         }
     }
     if (sig == SIGTRAP) {
@@ -1182,6 +1252,7 @@ static void trap_handler(int sig, siginfo_t *info, void *uctx) {
         g_trap_regs[i] = (unsigned long)uc->uc_mcontext.regs[i];
     }
     g_trap_sp = (unsigned long)uc->uc_mcontext.sp;
+    g_trap_lr = (unsigned long)uc->uc_mcontext.regs[30];
     g_trap_set = 1;
     siglongjmp(g_jmp, 1);
 }
@@ -1311,6 +1382,45 @@ static void *exec_thread_main(void *arg) {
                       (unsigned long)g_trap_regs[7],
                       (unsigned long)g_trap_regs[8],
                       (unsigned long)g_trap_sp);
+            {
+                unsigned long loff = 0;
+                const char *lwhere =
+                        module_of(mods, (unsigned long)g_trap_lr,
+                                  &loff);
+                char lr_buf[64];
+                if (lwhere != NULL) {
+                    snprintf(lr_buf, sizeof(lr_buf), "%s+0x%lx",
+                             lwhere, loff);
+                } else {
+                    snprintf(lr_buf, sizeof(lr_buf), "0x%lx",
+                             (unsigned long)g_trap_lr);
+                }
+                exec_line(job,
+                          "jalan: alamat kembali (LR) di %s\n",
+                          lr_buf);
+            }
+            if (g_trap_sp != 0) {
+                const unsigned long *stk =
+                        (const unsigned long *)(unsigned long)
+                                g_trap_sp;
+                char sbuf[256];
+                size_t sn = 0;
+                int found = 0;
+                sbuf[0] = 0;
+                for (int i = 0; i < 96 && found < 6; i++) {
+                    unsigned long o2 = 0;
+                    const char *w2 = module_of(mods, stk[i], &o2);
+                    if (w2 != NULL) {
+                        sn += (size_t)snprintf(sbuf + sn,
+                                sizeof(sbuf) - sn, "%s+0x%lx ",
+                                w2, o2);
+                        found++;
+                    }
+                }
+                if (found > 0) {
+                    exec_line(job, "jalan: tumpukan: %s\n", sbuf);
+                }
+            }
             stopped = 1;
         }
     }
@@ -1331,6 +1441,25 @@ static void *exec_thread_main(void *arg) {
                   "blok tamu (pertama di %s+0x%lx)\n",
                   (long)g_tls_emu,
                   ewhere != NULL ? ewhere : "?", eoff);
+    }
+    if (g_data_emu > 0) {
+        unsigned long eoff = 0;
+        const char *ewhere = module_of(mods,
+                (unsigned long)g_data_emu_first_pc, &eoff);
+        exec_line(job,
+                  "jalan: kernel mini: data: %ld akses alamat "
+                  "mentah dialihkan (pertama di %s+0x%lx)\n",
+                  (long)g_data_emu,
+                  ewhere != NULL ? ewhere : "?", eoff);
+    }
+    if (g_jump_emu > 0) {
+        exec_line(job,
+                  "jalan: kernel mini: lompatan: %ld panggilan "
+                  "mentah dialihkan (pertama ke %s+0x%lx)\n",
+                  (long)g_jump_emu,
+                  g_jump_emu_first_mod >= 0
+                          ? mods[g_jump_emu_first_mod].label : "?",
+                  (unsigned long)g_jump_emu_first);
     }
     if (!stopped) {
         exec_line(job, "jalan: kedua DT_INIT selesai tanpa jebakan\n");
