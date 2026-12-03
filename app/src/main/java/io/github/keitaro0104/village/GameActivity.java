@@ -24,6 +24,10 @@ import java.util.Locale;
  * and in nx.log, where the launcher's Export log picks them up. Since S5a
  * it also calls the native layer (cpp/nso_inspect.c) that parses and
  * decompresses the game's NSO files - the loader's foundation.
+ *
+ * S5m: the screen is shown FIRST and the diagnostics run on a worker
+ * thread, publishing the text section by section - pressing Play no
+ * longer means staring at a blank screen while the native passes run.
  */
 public class GameActivity extends Activity {
 
@@ -55,12 +59,14 @@ public class GameActivity extends Activity {
     /** Implemented in cpp/nso_inspect.c: first trapped execution of the inits. */
     private static native String nativeExecNso(String exefsDir);
 
+    private TextView view;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        File dir = DataFolder.dir(this);
-        StringBuilder text = new StringBuilder();
+        final File dir = DataFolder.dir(this);
+        final StringBuilder text = new StringBuilder();
         String stamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
                 .format(new Date());
 
@@ -75,31 +81,69 @@ public class GameActivity extends Activity {
         text.append("Waktu: ").append(stamp).append('\n');
         text.append("Launcher: ").append(version).append('\n');
         text.append("Folder data: ").append(dir.getAbsolutePath()).append("\n\n");
+        text.append("Sedang berjalan - layar ini diperbarui per bagian.\n");
 
+        // Show the screen FIRST (S5m), then run the diagnostics on a
+        // worker thread; each finished section is published to the
+        // screen and to nx.log as it completes.
+        view = new TextView(this);
+        view.setText(text.toString());
+        view.setTextColor(Color.WHITE);
+        view.setTextSize(15);
+        view.setPadding(32, 32, 32, 32);
+        view.setBackgroundColor(Color.BLACK);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Color.BLACK);
+        scroll.addView(view);
+        setContentView(scroll);
+        rotateLog(dir);
+        writeLog(dir, text.toString());
+
+        Thread worker = new Thread(() -> runDiagnostics(dir, text),
+                "village-diag");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /** Publishes the text built so far to the screen and to nx.log. */
+    private void publish(File dir, StringBuilder text) {
+        final String snapshot = text.toString();
+        writeLog(dir, snapshot);
+        runOnUiThread(() -> {
+            if (!isFinishing() && view != null) {
+                view.setText(snapshot);
+            }
+        });
+    }
+
+    private void runDiagnostics(File dir, StringBuilder text) {
         File main = new File(dir, "exefs/main");
         String id = NsoInfo.buildId(main);
-        text.append("Build ID main: ").append(id == null ? "(tidak terbaca)" : id)
+        text.append("\nBuild ID main: ").append(id == null ? "(tidak terbaca)" : id)
                 .append('\n');
         text.append("Status build: ")
                 .append(id != null && NsoInfo.matchesExpected(id)
                         ? "COCOK - kunci Play lolos" : "TIDAK COCOK")
-                .append("\n\n");
+                .append("\n");
+        publish(dir, text);
 
         if (Prepare.needsPrepare(dir)) {
-            text.append("Prepare: diperlukan - menjalankan persiapan...\n");
+            text.append("\nPrepare: diperlukan - menjalankan persiapan...\n");
+            publish(dir, text);
             try {
                 Prepare.run(dir, text);
                 text.append("Prepare: selesai, penanda ditulis ke ")
-                        .append("spirv/import.txt\n\n");
+                        .append("spirv/import.txt\n");
             } catch (Throwable e) {
-                text.append("Prepare: GAGAL - ").append(e.getMessage()).append("\n\n");
+                text.append("Prepare: GAGAL - ").append(e.getMessage()).append("\n");
             }
         } else {
-            text.append("Prepare: sudah siap - penanda cocok dengan file game ")
-                    .append("saat ini, langkah ini dilewati.\n\n");
+            text.append("\nPrepare: sudah siap - penanda cocok dengan file game ")
+                    .append("saat ini, langkah ini dilewati.\n");
         }
+        publish(dir, text);
 
-        text.append("config.txt yang dibaca runtime:\n");
+        text.append("\nconfig.txt yang dibaca runtime:\n");
         File configFile = new File(dir, "config.txt");
         try {
             List<String> lines = Files.readAllLines(configFile.toPath(),
@@ -112,21 +156,23 @@ public class GameActivity extends Activity {
         } catch (Throwable e) {
             text.append("  (tidak ada - runtime akan pakai nilai bawaan)\n");
         }
-        text.append('\n');
+        publish(dir, text);
 
-        text.append("File exefs:\n");
+        text.append("\nFile exefs:\n");
         for (String name : Prepare.FILES) {
             File f = new File(dir, "exefs/" + name);
             text.append("  ").append(name).append(" - ")
                     .append(f.isFile() ? f.length() + " byte" : "tidak ada")
                     .append('\n');
         }
+        publish(dir, text);
+
+        String exefs = new File(dir, "exefs").getAbsolutePath();
+
         text.append("\nPemeriksaan native (S5a):\n");
         if (NATIVE_READY) {
             try {
-                String report = nativeInspectNso(
-                        new File(dir, "exefs").getAbsolutePath());
-                text.append(report);
+                text.append(nativeInspectNso(exefs));
             } catch (Throwable e) {
                 text.append("native: panggilan gagal - ")
                         .append(e.getMessage()).append('\n');
@@ -134,13 +180,12 @@ public class GameActivity extends Activity {
         } else {
             text.append("native: library village_runtime gagal dimuat\n");
         }
+        publish(dir, text);
 
         text.append("\nPemetaan memori (S5b):\n");
         if (NATIVE_READY) {
             try {
-                String mapReport = nativeMapNso(
-                        new File(dir, "exefs").getAbsolutePath());
-                text.append(mapReport);
+                text.append(nativeMapNso(exefs));
             } catch (Throwable e) {
                 text.append("peta: panggilan gagal - ")
                         .append(e.getMessage()).append('\n');
@@ -148,13 +193,12 @@ public class GameActivity extends Activity {
         } else {
             text.append("peta: library village_runtime gagal dimuat\n");
         }
+        publish(dir, text);
 
         text.append("\nRelokasi (S5c):\n");
         if (NATIVE_READY) {
             try {
-                String relocReport = nativeRelocateNso(
-                        new File(dir, "exefs").getAbsolutePath());
-                text.append(relocReport);
+                text.append(nativeRelocateNso(exefs));
             } catch (Throwable e) {
                 text.append("relokasi: panggilan gagal - ")
                         .append(e.getMessage()).append('\n');
@@ -162,13 +206,12 @@ public class GameActivity extends Activity {
         } else {
             text.append("relokasi: library village_runtime gagal dimuat\n");
         }
+        publish(dir, text);
 
         text.append("\nPenautan antar-modul (S5d):\n");
         if (NATIVE_READY) {
             try {
-                String linkReport = nativeLinkNso(
-                        new File(dir, "exefs").getAbsolutePath());
-                text.append(linkReport);
+                text.append(nativeLinkNso(exefs));
             } catch (Throwable e) {
                 text.append("tautan: panggilan gagal - ")
                         .append(e.getMessage()).append('\n');
@@ -176,18 +219,16 @@ public class GameActivity extends Activity {
         } else {
             text.append("tautan: library village_runtime gagal dimuat\n");
         }
+        publish(dir, text);
 
         // S5k.1: flush everything so far to nx.log BEFORE the native
         // exec call - if the process dies inside it (as S5k did),
         // the log still proves how far the session got.
-        writeLog(dir, text.toString());
-
-        text.append("\nEksekusi (S5l):\n");
+        text.append("\nEksekusi (S5m):\n");
+        publish(dir, text);
         if (NATIVE_READY) {
             try {
-                String execReport = nativeExecNso(
-                        new File(dir, "exefs").getAbsolutePath());
-                text.append(execReport);
+                text.append(nativeExecNso(exefs));
             } catch (Throwable e) {
                 text.append("jalan: panggilan gagal - ")
                         .append(e.getMessage()).append('\n');
@@ -195,31 +236,19 @@ public class GameActivity extends Activity {
         } else {
             text.append("jalan: library village_runtime gagal dimuat\n");
         }
+        publish(dir, text);
 
         text.append("\nRuntime beneran belum ada - ini anak tangga ")
-                .append("S5l (jaring pengaman offset mentah: lompatan ")
-                .append("dan akses data lewat penunjuk yang belum ")
-                .append("dibetulkan loader dialihkan penangan jebakan ")
-                .append("ke alamat aslinya, semuanya dicatat).\n")
-                .append("Berikutnya: SVC berikutnya yang muncul ")
-                .append("dari log.");
-
-        writeLog(dir, text.toString());
-
-        TextView view = new TextView(this);
-        view.setText(text.toString());
-        view.setTextColor(Color.WHITE);
-        view.setTextSize(15);
-        view.setPadding(32, 32, 32, 32);
-        view.setBackgroundColor(Color.BLACK);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.BLACK);
-        scroll.addView(view);
-        setContentView(scroll);
+                .append("S5m (layar tampil dulu dan diperbarui per ")
+                .append("bagian dari thread latar; watchdog eksekusi ")
+                .append("60 detik dan menulis snapshot penghitung ")
+                .append("emulasi bila waktu habis).\nBerikutnya: ")
+                .append("apa pun yang ditunjuk snapshot/log berikutnya.");
+        publish(dir, text);
     }
 
-    /** Rotates nx.log to nx.log.prev, then writes this session's text. */
-    private void writeLog(File dir, String text) {
+    /** Moves the previous session's nx.log aside, once per session. */
+    private void rotateLog(File dir) {
         File log = new File(dir, "nx.log");
         File prev = new File(dir, "nx.log.prev");
         try {
@@ -229,10 +258,17 @@ public class GameActivity extends Activity {
                 }
                 log.renameTo(prev);
             }
-            try (FileWriter w = new FileWriter(log)) {
-                w.write(text);
-                w.write('\n');
-            }
+        } catch (Throwable ignored) {
+            // logging must never block the screen
+        }
+    }
+
+    /** Writes this session's text to nx.log (rotation happens once). */
+    private void writeLog(File dir, String text) {
+        File log = new File(dir, "nx.log");
+        try (FileWriter w = new FileWriter(log)) {
+            w.write(text);
+            w.write('\n');
         } catch (Throwable ignored) {
             // logging must never block the screen
         }

@@ -228,7 +228,7 @@ exactly what happened between build-1 and build-6.
   this rung): the 20 s watchdog abandons the exec thread while
   job/mods live on nso_exec_dir's stack frame; the trap handler's
   sigaction dispositions are process-wide and never restored.
-- S5l (this code, v0.16.0): the raw-offset safety net in
+- S5l (v0.16.0, PR #16, merged): the raw-offset safety net in
   trap_handler. (1) Data accesses: tls_emu_access generalised
   with a backing-base parameter — fault address < GUEST_TLS_SIZE
   goes to the TLS block as before; a larger fault address below
@@ -242,4 +242,24 @@ exactly what happened between build-1 and build-6.
   mini-kernel summary. The stop report also records LR
   (g_trap_lr, regs[30]) and prints a stack scan (first 96 stack
   slots, values inside a module shown as module+offset) as a
-  poor man's backtrace.
+  poor man's backtrace. Phone test 2026-12-03: NO crash, but the
+  20 s watchdog expired and the thread was abandoned — the run
+  passed the old wall, then either drowned in emulated accesses
+  or spun inside sdk init; zero evidence (the counters print
+  only when a run finishes). The owner also reported the Play
+  flow feels heavy: the diagnostic screen was only drawn after
+  ALL work finished, so every test starts with a long blank
+  screen.
+- S5m (this code, v0.17.0): visible, measured execution.
+  GameActivity shows its screen first and runs the diagnostics
+  on a worker thread ("village-diag"), publishing each section
+  to the screen and nx.log as it completes (publish()); nx.log
+  rotation now happens once per session (rotateLog in onCreate)
+  instead of on every write. The native exec watchdog rises
+  from 20 s to 60 s (the poll loop in nso_exec_dir: waited < 600
+  at 100 ms), and the timeout branch first appends a snapshot:
+  the TLS/data/jump counters plus the last-activity marker
+  (g_last_act_kind 1 TLS / 2 data / 3 jump, g_last_act_pc, and
+  for jumps g_last_jump_off/g_last_jump_mod), updated by every
+  successful emulation in trap_handler. A hang now produces
+  evidence instead of silence.
