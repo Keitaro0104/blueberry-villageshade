@@ -176,14 +176,41 @@ exactly what happened between build-1 and build-6.
   the Android host thread; the function is a musl mutex helper
   reading the thread-struct pointer at TLS+0x1f8 and the tid at
   struct+0x1b0.
-- S5k (this code, v0.15.0): guest TLS. patch_tpidr_sites rewrites
-  every mrs Xt, tpidrro_el0 (mask 0xFFFFFFE0 == 0xD53BD060) to the
-  TPIDR_EL0 variant (insn - 0x20; capstone-verified pair
-  0xD53BD068/0xD53BD048): 124 sites, all in sdk. guest_tls_setup
-  callocs a 0x1000 TLS block and a 0x1000 fake thread struct
-  (tid=1 at +0x1b0, struct pointer at TLS+0x1f8). exec_thread_main
-  saves the host TPIDR_EL0, installs the guest block around each
-  DT_INIT call and restores the host value before any reporting;
-  the SVC 0x02 handler swaps back to the host TLS around mprotect
-  so libc errno stays sane. Only the offsets the logs proved are
-  fabricated; module TLS templates are a later rung if named.
+- S5k (v0.15.0, PR #14, merged): guest TLS, first attempt.
+  patch_tpidr_sites rewrote every mrs Xt, tpidrro_el0 (124 sites,
+  all in sdk) to the TPIDR_EL0 variant, and exec_thread_main
+  installed a fake TLS block in TPIDR_EL0 around each DT_INIT
+  call. PHONE TEST FAILED SILENTLY: blank screen, app closed, no
+  new nx.log, empty crash file. An independent review (the owner
+  asked for a second AI to check the commit) found the premise
+  flawed: libsigchain/ART and Bionic read TPIDR_EL0 as the HOST
+  thread's identity (errno, stack guard at +0x28, pthread
+  internals), so the run's first trap was delivered into machinery
+  reading the fake block's zeros and the process died before
+  trap_handler or any reporting ran. The patch mechanics
+  themselves were verified sound (ordering, encodings, segments).
+  Lesson: never lend the guest a register the host runtime treats
+  as its own identity.
+- S5k.1 (this code, v0.15.1): guest TLS by fault emulation.
+  TPIDR_EL0 is never written and the 124 read sites stay pristine
+  (patch_tpidr_sites removed). guest_tls_setup callocs a 64 KB
+  block emulating guest addresses [0, 0x10000) plus the fake
+  thread struct (tid=1 at +0x1b0, struct pointer at block+0x1f8).
+  trap_handler gains a SIGSEGV branch, active only while
+  g_guest_running and only for PCs inside a guest module
+  (g_mod_base/g_mod_span, filled by nso_exec_dir): tls_emu_access
+  decodes a scalar load/store with unsigned immediate offset
+  (class mask 0x3B000000 == 0x39000000), requires
+  base + (imm12 << size) == fault address, performs the access
+  against g_tls_block + fault address (with sign extension for
+  LDRS forms), steps the PC and resumes; anything else falls
+  through to the normal stop report. Redirections are counted
+  (g_tls_emu, first PC kept) and printed with the mini-kernel
+  summary. Decoder verified on the host against the real S5j
+  faulting instruction (0xF940FD08 = ldr x8, [x8, #0x1f8]).
+  GameActivity flushes nx.log right before the exec call, so a
+  hard native death leaves the partial session behind.
+  Known latent issues the same review flagged (pre-existing, not
+  this rung): the 20 s watchdog abandons the exec thread while
+  job/mods live on nso_exec_dir's stack frame; the trap handler's
+  sigaction dispositions are process-wide and never restored.
