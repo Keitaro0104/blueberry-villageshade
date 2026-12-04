@@ -250,7 +250,7 @@ exactly what happened between build-1 and build-6.
   flow feels heavy: the diagnostic screen was only drawn after
   ALL work finished, so every test starts with a long blank
   screen.
-- S5m (this code, v0.17.0): visible, measured execution.
+- S5m (v0.17.0, PR #17, merged): visible, measured execution.
   GameActivity shows its screen first and runs the diagnostics
   on a worker thread ("village-diag"), publishing each section
   to the screen and nx.log as it completes (publish()); nx.log
@@ -263,3 +263,30 @@ exactly what happened between build-1 and build-6.
   for jumps g_last_jump_off/g_last_jump_mod), updated by every
   successful emulation in trap_handler. A hang now produces
   evidence instead of silence.
+  Phone test 2026-12-04: the snapshot named the hang exactly —
+  TLS 18,986,276 accesses (~316k/s), data 0, jumps 2 (the S5l
+  net works), last activity a load at sdk+0x142118. VM
+  dissection: that load is the node step of an intrusive-list
+  walk (function entry sdk+0x1420d0; sentinel at object+0x1d0,
+  head at object+0x1d8, per-node slot cleared at
+  node + index*8 + 0x80) over the musl thread list inside the
+  thread struct — a pthread key-clear style pass. The object is
+  OUR fake thread struct; its list fields stayed zero because
+  the real constructor (sdk+0x1421c4, which also writes the
+  struct pointer into TLS+0x1f8 and locks the mutex at +0x1c8)
+  leaves the list SELF-LINKED (stp x22, xzr at +0x1d8 and
+  str x22 at +0x1d0, x22 = object+0x1d0) and never runs in our
+  world. With head == 0 the walk dereferenced the null node and
+  TLS emulation answered 0 forever (~9.5M laps of the
+  str/ldr pair at +0x142114/+0x142118). The walk function is
+  referenced once, as a raw pointer at sdk+0x757398, inside a
+  packed registry table (tagged records, not a vtable).
+- S5n (this code, v0.18.0): guest_tls_setup writes the self-link
+  (struct+0x1d0 and struct+0x1d8 both = struct+0x1d0) so the
+  walk sees an empty list. A loop detector watches the faulting
+  PC stream: a period-1/2/4 cycle over the last 8 emulations
+  repeating >125k times (~1M emulations, reset by answered
+  SVCs) stops the run with a "detektor putaran" line instead of
+  burning the 60 s watchdog. GameActivity shows an
+  elapsed-seconds ticker on screen while the exec call runs
+  (screen only, never the log).

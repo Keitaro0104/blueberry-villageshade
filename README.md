@@ -10,7 +10,7 @@ on Vulkan.
 no extracted assets. The importer will only accept a dump from your own copy
 and will verify its exact build ID before anything runs.
 
-## Status: S5m — visible, measured execution
+## Status: S5n — the thread-list self-link
 
 - `VillageApp` installs a global crash handler first; crashes land in
   `launcher_crash.txt`.
@@ -166,8 +166,25 @@ and will verify its exact build ID before anything runs.
   60 s, and on timeout it first writes a snapshot (TLS/data/jump
   counters plus the last emulated activity) into the log, so even
   a hang produces evidence.
-- **S5n+** — whatever the snapshot names, then more SVCs as the
-  logs name them, HLE services, and NVN over Vulkan.
+- **S5m phone test**: the snapshot named the hang exactly —
+  TLS 18,986,276 accesses, data 0, jumps 2 (the S5l net works),
+  last activity a load at sdk+0x142118. VM dissection: that load
+  walks an intrusive linked list (sentinel at object+0x1d0, head
+  at +0x1d8) inside the musl thread struct, clearing one key slot
+  per thread. The list lives in OUR fake thread struct, whose
+  list fields stayed zero — the real constructor (sdk+0x1421c4)
+  leaves the list self-linked, and it never runs in our world —
+  so the walk followed a null node, and TLS emulation politely
+  answered 0 forever (~9.5M laps).
+- **S5n** — this code: guest_tls_setup writes the self-link the
+  constructor would have written (struct+0x1d0 and +0x1d8 both
+  point at struct+0x1d0), so the walk sees an empty list and
+  exits. Plus a loop detector: a short cycle of faulting PCs
+  (period 1/2/4) repeating ~1M emulations stops the run with a
+  "suspected loop" report instead of burning the watchdog; and
+  the exec phase now shows an elapsed-seconds ticker on screen.
+- **S5o+** — whatever the next log names, then more SVCs, HLE
+  services, and NVN over Vulkan.
 
 ## Build
 

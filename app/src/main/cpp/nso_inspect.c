@@ -1066,6 +1066,52 @@ static volatile unsigned long g_last_act_pc = 0;
 static volatile unsigned long g_last_jump_off = 0;
 static volatile int g_last_jump_mod = -1;
 
+/* S5n: loop detector. A short cycle of faulting PCs (period 1, 2
+ * or 4 over the last 8 emulations) that repeats ~125k times
+ * (~1M emulations) without any other progress is, for init code,
+ * a stuck loop - the handler then stops the run and reports it
+ * instead of burning the whole watchdog on it. Answered SVCs
+ * reset the history: they are progress of another kind. */
+static volatile unsigned long g_emu_hist[8];
+static volatile long g_emu_cycle_run = 0;
+static volatile int g_loop_suspected = 0;
+
+static int emu_cycle_trip(unsigned long pc) {
+    for (int i = 0; i < 7; i++) {
+        g_emu_hist[i] = g_emu_hist[i + 1];
+    }
+    g_emu_hist[7] = pc;
+    int cyclic = 0;
+    if (g_emu_hist[7] == g_emu_hist[6] &&
+        g_emu_hist[6] == g_emu_hist[5] &&
+        g_emu_hist[5] == g_emu_hist[4]) {
+        cyclic = 1; /* period 1 */
+    } else if (g_emu_hist[7] == g_emu_hist[5] &&
+               g_emu_hist[6] == g_emu_hist[4] &&
+               g_emu_hist[5] == g_emu_hist[3] &&
+               g_emu_hist[4] == g_emu_hist[2]) {
+        cyclic = 1; /* period 2 */
+    } else if (g_emu_hist[7] == g_emu_hist[3] &&
+               g_emu_hist[6] == g_emu_hist[2] &&
+               g_emu_hist[5] == g_emu_hist[1] &&
+               g_emu_hist[4] == g_emu_hist[0]) {
+        cyclic = 1; /* period 4 */
+    }
+    if (cyclic) {
+        g_emu_cycle_run++;
+    } else {
+        g_emu_cycle_run = 0;
+    }
+    return g_emu_cycle_run > 125000;
+}
+
+static void emu_cycle_reset(void) {
+    for (int i = 0; i < 8; i++) {
+        g_emu_hist[i] = 0;
+    }
+    g_emu_cycle_run = 0;
+}
+
 static int module_index_of(unsigned long addr) {
     for (int i = 0; i < 3; i++) {
         if (addr >= g_mod_base[i] &&
@@ -1087,6 +1133,18 @@ static void guest_tls_setup(void) {
         return;
     }
     *(uint32_t *)(g_guest_thread + 0x1b0) = 1;
+    /* S5n: the thread struct carries an intrusive list (sentinel
+     * at +0x1d0, head at +0x1d8) that its constructor at
+     * sdk+0x1421c4 leaves SELF-LINKED (empty list: both fields
+     * point at the sentinel). Our constructor never runs, so the
+     * fields would stay zero - and the key-clear walk at
+     * sdk+0x1420d0 then follows a null node forever (the S5m phone
+     * test counted 19M emulated accesses in that spin). Write the
+     * self-link the constructor would have written. */
+    *(unsigned long *)(g_guest_thread + 0x1d0) =
+            (unsigned long)(g_guest_thread + 0x1d0);
+    *(unsigned long *)(g_guest_thread + 0x1d8) =
+            (unsigned long)(g_guest_thread + 0x1d0);
     *(unsigned long *)(g_tls_block + 0x1f8) =
             (unsigned long)g_guest_thread;
 }
@@ -1150,13 +1208,17 @@ static void trap_handler(int sig, siginfo_t *info, void *uctx) {
     if (sig == SIGSEGV && g_guest_running) {
         unsigned long pc = (unsigned long)uc->uc_mcontext.pc;
         unsigned long fa = (unsigned long)info->si_addr;
+        int trip = emu_cycle_trip(pc);
+        if (trip) {
+            g_loop_suspected = 1;
+        }
         int pc_mod = module_index_of(pc);
         if (pc_mod >= 0) {
             /* Data access through a raw pointer (the TLS block for
              * small offsets, the caller's own module image for
              * larger ones). The decoder verifies the instruction
              * really computed this address. */
-            if (g_tls_block != NULL && fa < GUEST_TLS_SIZE &&
+            if (!trip && g_tls_block != NULL && fa < GUEST_TLS_SIZE &&
                 tls_emu_access(uc, pc, fa, g_tls_block)) {
                 if (g_tls_emu == 0) {
                     g_tls_emu_first_pc = pc;
@@ -1166,7 +1228,8 @@ static void trap_handler(int sig, siginfo_t *info, void *uctx) {
                 g_last_act_pc = pc;
                 return;
             }
-            if (fa >= GUEST_TLS_SIZE && fa < g_mod_span[pc_mod] &&
+            if (!trip && fa >= GUEST_TLS_SIZE &&
+                fa < g_mod_span[pc_mod] &&
                 tls_emu_access(uc, pc, fa,
                                (unsigned char *)g_mod_base[pc_mod])) {
                 if (g_data_emu == 0) {
@@ -1183,7 +1246,7 @@ static void trap_handler(int sig, siginfo_t *info, void *uctx) {
          * PC is unmapped here, so nothing may dereference it; the
          * target module is the caller's (from LR) when it covers
          * the offset, else the one module that covers it. */
-        if (fa == pc && pc >= 0x1000) {
+        if (!trip && fa == pc && pc >= 0x1000) {
             unsigned long lr =
                     (unsigned long)uc->uc_mcontext.regs[30];
             int lr_mod = module_index_of(lr);
@@ -1245,6 +1308,7 @@ static void trap_handler(int sig, siginfo_t *info, void *uctx) {
                     uc->uc_mcontext.regs[0] = 0;
                     uc->uc_mcontext.pc = pc + 4;
                     g_svc_answered[0x02]++;
+                    emu_cycle_reset();
                     return;
                 }
             } else if (g_sites[s].imm == 0x03) {
@@ -1257,6 +1321,7 @@ static void trap_handler(int sig, siginfo_t *info, void *uctx) {
                 uc->uc_mcontext.regs[0] = 0;
                 uc->uc_mcontext.pc = pc + 4;
                 g_svc_answered[0x03]++;
+                emu_cycle_reset();
                 return;
             }
             break;
@@ -1360,6 +1425,13 @@ static void *exec_thread_main(void *arg) {
                          where, off);
             } else {
                 snprintf(where_buf, sizeof(where_buf), "0x%lx", pc);
+            }
+            if (g_loop_suspected) {
+                exec_line(job,
+                          "jalan: detektor putaran: pola alamat "
+                          "yang sama berulang >1 juta kali - "
+                          "dicurigai putaran tak berujung, eksekusi "
+                          "dihentikan\n");
             }
             if (g_trap_sig == SIGTRAP) {
                 long imm = -1;
